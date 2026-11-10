@@ -28,6 +28,9 @@ from fabulous.fabric_generator.gds_generator.helper import (
     round_die_area,
 )
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import OptMode
+from fabulous.fabric_generator.gds_generator.steps import (  # noqa: F401 (registers the optional steps)
+    physical_opt,
+)
 from fabulous.fabulous_settings import get_context
 
 configs = Classic.config_vars + [

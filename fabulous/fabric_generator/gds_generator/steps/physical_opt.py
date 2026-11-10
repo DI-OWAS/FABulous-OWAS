@@ -1,0 +1,150 @@
+"""Optional physical optimisation steps for FABulous tiles.
+
+None of these steps is part of the default tile flow. A tile enables them through
+`FABULOUS_LOOP_SUBSTITUTE_STEPS`, for example::
+
+    FABULOUS_LOOP_SUBSTITUTE_STEPS:
+      "+OpenROAD.DetailedPlacement": FABulous.ImprovePlacement
+      "-OpenROAD.GlobalRouting": FABulous.ClockNDR
+      "+Odb.FABulousTileIOPlacement": FABulous.ClockPinLayer
+"""
+
+from decimal import Decimal
+from importlib import resources
+
+from librelane.config.variable import Variable
+from librelane.logging.logger import warn
+from librelane.steps.odb import AddRoutingObstructions, OdbpyStep
+from librelane.steps.openroad import DetailedPlacement, OpenROADStep
+from librelane.steps.step import Step
+
+
+def _script(name: str) -> str:
+    return str(resources.files("fabulous.fabric_generator.gds_generator.script") / name)
+
+
+def _clock_ports(config: dict) -> list[str]:
+    ports = config["CLOCK_PORT"] or []
+    return [ports] if isinstance(ports, str) else list(ports)
+
+
+@Step.factory.register()
+class FABulousImprovePlacement(DetailedPlacement):
+    """Run OpenROAD `improve_placement` (detailed placement optimisation).
+
+    Wirelength-driven cell swaps and moves on an already legal placement.
+    """
+
+    id = "FABulous.ImprovePlacement"
+    name = "Improve Placement"
+
+    config_vars = DetailedPlacement.config_vars + [
+        Variable(
+            "FABULOUS_DPO_SEED",
+            int,
+            "Random seed for improve_placement.",
+            default=1,
+        ),
+        Variable(
+            "FABULOUS_DPO_MAX_DISPLACEMENT",
+            int,
+            "Maximum displacement in placement sites; 0 keeps the tool default.",
+            default=0,
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the improve_placement script."""
+        return _script("improve_placement.tcl")
+
+
+@Step.factory.register()
+class FABulousClockNDR(OpenROADStep):
+    """Assign a non-default routing rule (extra spacing) to the clock nets.
+
+    The clock nets are found from `CLOCK_PORT` by following single-input,
+    single-output cells (buffers, inverters), so the step works for any tile.
+    Global and detailed routing honour the rule stored in the database.
+    """
+
+    id = "FABulous.ClockNDR"
+    name = "Clock Non-Default Rule"
+
+    config_vars = OpenROADStep.config_vars + [
+        Variable(
+            "FABULOUS_CLOCK_NDR_SPACING",
+            Decimal,
+            "Spacing multiplier of the clock non-default rule, applied to all "
+            "routing layers.",
+            default=Decimal(2),
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the clock NDR script."""
+        return _script("clock_ndr.tcl")
+
+    def prepare_env(self, env: dict, state: object) -> dict:
+        """Pass the clock ports to the script."""
+        env = super().prepare_env(env, state)
+        env["FABULOUS_CLOCK_PORTS"] = " ".join(_clock_ports(self.config))
+        return env
+
+
+@Step.factory.register()
+class FABulousClockPinLayer(OdbpyStep):
+    """Move the clock pins to another routing layer.
+
+    Each pin keeps its edge. Its centre goes to the routing track of the new layer
+    nearest to the old pin centre that is clear of the routing obstructions on that
+    layer, so every tile type picks the same position for the same input pin
+    position and abutment is preserved.
+    """
+
+    id = "FABulous.ClockPinLayer"
+    name = "Clock Pin Layer"
+
+    config_vars = AddRoutingObstructions.config_vars + [
+        Variable(
+            "FABULOUS_CLOCK_PIN_LAYER",
+            str,
+            "Routing layer for the clock pins.",
+            default="TopMetal1",
+        ),
+        Variable(
+            "FABULOUS_CLOCK_PINS",
+            list[str] | None,
+            "Pins to move; default: every CLOCK_PORT and CLOCK_PORT + 'o'.",
+            default=None,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_PIN_CLEARANCE",
+            Decimal,
+            "Extra clearance in um between the moved pin and routing obstructions "
+            "on the same layer, on top of the layer spacing.",
+            default=Decimal(0),
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the pin layer script."""
+        return _script("clock_pin_layer.py")
+
+    def get_command(self) -> list[str]:
+        """Pass pins, layer and the obstructions of that layer to the script."""
+        layer = self.config["FABULOUS_CLOCK_PIN_LAYER"]
+        pins = self.config["FABULOUS_CLOCK_PINS"]
+        if not pins:
+            pins = []
+            for port in _clock_ports(self.config):
+                pins += [port, f"{port}o"]
+        args = ["--layer", layer, "--clearance", str(self.config["FABULOUS_CLOCK_PIN_CLEARANCE"])]
+        for pin in pins:
+            args += ["--pin", pin]
+        obstructions = self.config["ROUTING_OBSTRUCTIONS"]
+        if not obstructions:
+            warn(f"{self.id}: no ROUTING_OBSTRUCTIONS, the pin may land on a reserved track")
+        for obs in obstructions or []:
+            if obs[0] == layer:
+                args += ["--obstruction", ",".join(str(v) for v in obs[1:])]
+        return super().get_command() + args
