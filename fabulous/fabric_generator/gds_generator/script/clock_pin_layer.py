@@ -47,6 +47,12 @@ def clock_pin_layer(
     width = layer.getWidth()
     spacing = layer.getSpacing() + round(clearance * dbu)
     obs = [[round(float(v) * dbu) for v in o.split(",")] for o in obstructions]
+    # The flow adds thin keep-out strips just outside the die edges; only obstructions
+    # that reach into the die can conflict with a pin.
+    inside = [
+        o for o in obs
+        if o[0] < die.xMax() and o[2] > die.xMin() and o[1] < die.yMax() and o[3] > die.yMin()
+    ]
 
     for name in pins:
         bterm = block.findBTerm(name)
@@ -75,11 +81,19 @@ def clock_pin_layer(
         tracks = _track_positions(block, layer, horizontal_layer)
         half = width // 2
 
+        # Pin extent along the edge-normal axis; the across-track extent follows c.
+        if on_vertical_edge:
+            n_lo = die.xMin() if at_low_edge else die.xMax() - length
+        else:
+            n_lo = die.yMin() if at_low_edge else die.yMax() - length
+        n_hi = n_lo + length
+
         def clear(c: int) -> bool:
-            lo, hi = c - half - spacing, c + half + spacing
-            for x1, y1, x2, y2 in obs:
-                a, b = (y1, y2) if horizontal_layer else (x1, x2)
-                if lo < b and a < hi:
+            t_lo, t_hi = c - half - spacing, c + half + spacing
+            m_lo, m_hi = n_lo - spacing, n_hi + spacing
+            for x1, y1, x2, y2 in inside:
+                tx1, tx2, nx1, nx2 = (y1, y2, x1, x2) if horizontal_layer else (x1, x2, y1, y2)
+                if t_lo < tx2 and tx1 < t_hi and m_lo < nx2 and nx1 < m_hi:
                     return False
             return True
 
@@ -93,11 +107,9 @@ def clock_pin_layer(
             odb.dbBPin.destroy(bp)
         bp = odb.dbBPin.create(bterm)
         if on_vertical_edge:
-            x1 = die.xMin() if at_low_edge else die.xMax() - length
-            odb.dbBox.create(bp, layer, x1, new - half, x1 + length, new + half)
+            odb.dbBox.create(bp, layer, n_lo, new - half, n_hi, new + half)
         else:
-            y1 = die.yMin() if at_low_edge else die.yMax() - length
-            odb.dbBox.create(bp, layer, new - half, y1, new + half, y1 + length)
+            odb.dbBox.create(bp, layer, new - half, n_lo, new + half, n_hi)
         bp.setPlacementStatus("FIRM")
         info(
             f"{name}: {old_layer} at {old / dbu:.3f} -> "
