@@ -8,6 +8,7 @@ None of these steps is part of the default tile flow. A tile enables them throug
       "-OpenROAD.GlobalRouting": FABulous.ClockNDR
       "+Odb.ApplyDEFTemplate": FABulous.ClockPinLayer
       "+FABulous.DiodesOnPorts": FABulous.FixPortDiodes
+      "+FABulous.DiodesOnPorts": FABulous.ClockNetDiode
 """
 
 from decimal import Decimal
@@ -237,4 +238,30 @@ class FABulousPortDiodesAtPins(OdbpyStep):
         ]
         for port in _clock_ports(self.config):
             args += ["--skip-port", port]
+        return super().get_command() + args
+
+
+@Step.factory.register()
+class FABulousClockNetDiode(OdbpyStep):
+    """Give every clock port net exactly one antenna diode (placed by global placement).
+
+    The tile-level antenna check sees no driver on the clock input net (the driver is
+    the neighbouring tile's pass buffer), so a long spine on a top metal layer violates
+    and the antenna repair inserts several diodes and re-routes the clock. Insert after
+    the port diode step, which removes diodes from the clock port nets.
+    """
+
+    id = "FABulous.ClockNetDiode"
+    name = "Clock Net Diode"
+
+    def get_script_path(self) -> str:
+        """Get the path to the clock diode script."""
+        return _script("clock_net_diode.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the diode cell and the clock ports to the script."""
+        cell, pin = self.config["DIODE_CELL"].split("/")
+        args = ["--diode-cell", cell, "--diode-pin", pin]
+        for port in _clock_ports(self.config):
+            args += ["--clock-port", port]
         return super().get_command() + args

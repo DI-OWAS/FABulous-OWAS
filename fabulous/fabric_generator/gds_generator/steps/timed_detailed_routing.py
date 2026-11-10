@@ -12,6 +12,7 @@ import os
 import signal
 import subprocess
 import threading
+from importlib import resources
 from typing import Any
 
 from librelane.config.variable import Variable
@@ -58,7 +59,24 @@ class FABulousDetailedRoutingTimed(OpenROAD.DetailedRouting):
             "tile optimisation loop is aborted.",
             default=900,
         ),
+        Variable(
+            "FABULOUS_DRT_REPAIR_ROUTING_LAYERS",
+            bool,
+            "Apply RT_MIN/MAX_LAYER and RT_CLOCK_MIN/MAX_LAYER before every post-DRT "
+            "antenna repair. LibreLane's drt.tcl does not, so the nets re-routed by "
+            "the repair ignore the layer ranges.",
+            default=False,
+        ),
     ]
+
+    def get_script_path(self) -> str:
+        """Use the layer-aware wrapper of drt.tcl when enabled."""
+        if self.config["FABULOUS_DRT_REPAIR_ROUTING_LAYERS"]:
+            return str(
+                resources.files("fabulous.fabric_generator.gds_generator.script")
+                / "drt_routing_layers.tcl"
+            )
+        return super().get_script_path()
 
     def run(
         self,
