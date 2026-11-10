@@ -73,10 +73,10 @@ class FABulousClockNDR(OpenROADStep):
     config_vars = OpenROADStep.config_vars + [
         Variable(
             "FABULOUS_CLOCK_NDR_SPACING",
-            Decimal,
-            "Spacing multiplier of the clock non-default rule, applied to all "
-            "routing layers.",
-            default=Decimal(2),
+            int,
+            "Integer spacing multiplier of the clock non-default rule, applied to "
+            "all routing layers.",
+            default=2,
         ),
     ]
 
