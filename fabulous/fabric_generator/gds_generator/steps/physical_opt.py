@@ -6,7 +6,8 @@ None of these steps is part of the default tile flow. A tile enables them throug
     FABULOUS_LOOP_SUBSTITUTE_STEPS:
       "+OpenROAD.DetailedPlacement": FABulous.ImprovePlacement
       "-OpenROAD.GlobalRouting": FABulous.ClockNDR
-      "+Odb.FABulousTileIOPlacement": FABulous.ClockPinLayer
+      "+Odb.ApplyDEFTemplate": FABulous.ClockPinLayer
+      "+FABulous.DiodesOnPorts": FABulous.FixPortDiodes
 """
 
 from decimal import Decimal
@@ -155,4 +156,85 @@ class FABulousClockPinLayer(OdbpyStep):
         for obs in obstructions or []:
             if obs[0] == layer:
                 args += ["--obstruction", ",".join(str(v) for v in obs[1:])]
+        return super().get_command() + args
+
+
+@Step.factory.register()
+class FABulousFixPortDiodes(OdbpyStep):
+    """Place every port diode on the free site nearest to its pin and fix it.
+
+    Insert after `FABulous.DiodesOnPorts`. Keeps the diode's connection to the pin short
+    so it protects against the neighbouring tile's metal when the tiles are abutted.
+    """
+
+    id = "FABulous.FixPortDiodes"
+    name = "Fix Port Diodes at Pins"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_FIX_DIODE_MAX_ROWS",
+            int,
+            "Rows searched away from the pin row (W/E pins) or the edge row (N/S "
+            "pins).",
+            default=4,
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the diode fixing script."""
+        return _script("fix_port_diodes.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the diode cell and the search depth to the script."""
+        return super().get_command() + [
+            "--diode-cell",
+            self.config["DIODE_CELL"].split("/")[0],
+            "--max-rows",
+            str(self.config["FABULOUS_FIX_DIODE_MAX_ROWS"]),
+        ]
+
+
+@Step.factory.register()
+class FABulousPortDiodesAtPins(OdbpyStep):
+    """Give every output port net exactly one diode, placed and fixed at the pin.
+
+    Replacement for `FABulous.DiodesOnPorts` (LibreLane puts one diode per
+    instance pin of a port net). When tiles are abutted, the neighbour's metal can
+    only join a net through the pin, so one diode at the pin of every tile output
+    protects every boundary net, independent of the number of stitched tiles; the
+    gates inside the tile are covered by the tile's own antenna repair.
+    The clock ports (CLOCK_PORT) get none.
+    """
+
+    id = "FABulous.PortDiodesAtPins"
+    name = "Port Diodes at Pins"
+
+    config_vars = FABulousFixPortDiodes.config_vars + [
+        Variable(
+            "FABULOUS_PORT_DIODE_PORTS",
+            str,
+            "Port directions that get a diode: out, in or both.",
+            default="out",
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the diode script."""
+        return _script("fix_port_diodes.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the diode cell, directions and the clock ports to the script."""
+        cell, pin = self.config["DIODE_CELL"].split("/")
+        args = [
+            "--diode-cell",
+            cell,
+            "--diode-pin",
+            pin,
+            "--max-rows",
+            str(self.config["FABULOUS_FIX_DIODE_MAX_ROWS"]),
+            "--create-for",
+            self.config["FABULOUS_PORT_DIODE_PORTS"],
+        ]
+        for port in _clock_ports(self.config):
+            args += ["--skip-port", port]
         return super().get_command() + args
