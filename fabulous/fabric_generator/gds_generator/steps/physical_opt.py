@@ -6,7 +6,8 @@ None of these steps is part of the default tile flow. A tile enables them throug
     FABULOUS_LOOP_SUBSTITUTE_STEPS:
       "+OpenROAD.DetailedPlacement": FABulous.ImprovePlacement
       "-OpenROAD.GlobalRouting": FABulous.ClockNDR
-      "+Odb.FABulousTileIOPlacement": FABulous.ClockPinLayer
+      "+Odb.ApplyDEFTemplate": FABulous.ClockPinLayer
+      "+FABulous.DiodesOnPorts": FABulous.FixPortDiodes
 """
 
 from decimal import Decimal
@@ -148,3 +149,37 @@ class FABulousClockPinLayer(OdbpyStep):
             if obs[0] == layer:
                 args += ["--obstruction", ",".join(str(v) for v in obs[1:])]
         return super().get_command() + args
+
+
+@Step.factory.register()
+class FABulousFixPortDiodes(OdbpyStep):
+    """Place every port diode on the free site nearest to its pin and fix it.
+
+    Insert after `FABulous.DiodesOnPorts`. Keeps the diode's connection to the pin short
+    so it protects against the neighbouring tile's metal when the tiles are abutted.
+    """
+
+    id = "FABulous.FixPortDiodes"
+    name = "Fix Port Diodes at Pins"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_FIX_DIODE_MAX_ROWS",
+            int,
+            "Rows searched away from the pin row (W/E pins) or the edge row (N/S pins).",
+            default=4,
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the diode fixing script."""
+        return _script("fix_port_diodes.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the diode cell and the search depth to the script."""
+        return super().get_command() + [
+            "--diode-cell",
+            self.config["DIODE_CELL"].split("/")[0],
+            "--max-rows",
+            str(self.config["FABULOUS_FIX_DIODE_MAX_ROWS"]),
+        ]
