@@ -35,6 +35,11 @@ class WhileStep(Step):
 
     Steps: list[type[Step]]
 
+    # Steps that FABULOUS_LOOP_SUBSTITUTE_STEPS may put into the loop body. The body is
+    # built from this step's config, so their variables must be declared here or the
+    # values set for them are dropped and the steps run with their defaults.
+    OptionalSteps: list[type[Step]] = []
+
     max_iterations: int = 10
 
     raise_on_failure: bool = True
@@ -73,6 +78,9 @@ class WhileStep(Step):
         Self.inputs = list(input_set)
         if Self.outputs == NotImplemented:  # Allow for setting explicit outputs
             Self.outputs = list(output_set)
+        for step in Self.OptionalSteps:
+            for cvar in step.config_vars:
+                config_var_dict.setdefault(cvar.name, cvar)
         if Self.config_vars:
             config_var_dict.update({v.name: v for v in Self.config_vars})
         config_var_dict.setdefault(_SUBSTITUTE_STEPS_VAR.name, _SUBSTITUTE_STEPS_VAR)
