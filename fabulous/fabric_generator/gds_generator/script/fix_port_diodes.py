@@ -8,15 +8,43 @@ and already moved diodes count as obstacles: movable cells are re-placed afterwa
 """
 
 import click
+import odb
 from librelane.scripts.odbpy.reader import click_odb
 
 
 @click.option("--diode-cell", required=True)
+@click.option("--diode-pin", default="A")
 @click.option("--max-rows", type=int, default=4)
+@click.option(
+    "--create-for",
+    type=click.Choice(["none", "out", "in", "both"]),
+    default="none",
+    help="First add exactly one diode to every port net of these directions that has none.",
+)
+@click.option("--skip-port", "skip_ports", multiple=True, help="Ports to leave without a new diode.")
 @click.command()
 @click_odb
-def main(reader, diode_cell, max_rows):  # noqa: ANN001, ANN201, C901, PLR0912, PLR0915
+def main(reader, diode_cell, diode_pin, max_rows, create_for, skip_ports):  # noqa: ANN001, ANN201, C901, PLR0912, PLR0913, PLR0915
     block = reader.block
+    if create_for != "none":
+        master = reader.db.findMaster(diode_cell)
+        if master is None:
+            raise SystemExit(f"diode cell {diode_cell} not found")
+        dirs = {"out": {"OUTPUT"}, "in": {"INPUT"}, "both": {"INPUT", "OUTPUT"}}[create_for]
+        created = 0
+        for bt in block.getBTerms():
+            net = bt.getNet()
+            if net is None or bt.getIoType() not in dirs or bt.getName() in skip_ports:
+                continue
+            if net.getSigType() != "SIGNAL":
+                continue
+            if any(it.getInst().getMaster().getName() == diode_cell for it in net.getITerms()):
+                continue
+            name = "PORT_DIODE_" + "".join(c if c.isalnum() else "_" for c in bt.getName())
+            inst = odb.dbInst_create(block, master, name)
+            inst.findITerm(diode_pin).connect(net)
+            created += 1
+        print(f"[INFO] fix_port_diodes: created {created} port diodes ({create_for})")
     die = block.getDieArea()
     rows = sorted(block.getRows(), key=lambda r: r.getBBox().yMin())
     site_w = rows[0].getSite().getWidth()
