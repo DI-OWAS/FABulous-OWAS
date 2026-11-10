@@ -28,6 +28,14 @@ from fabulous.fabric_generator.gds_generator.steps.common_variables import (
 from fabulous.fabric_generator.gds_generator.steps.diodes_on_ports import (
     FABulousDiodesOnPorts,
 )
+from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
+    FABulousClockNDR,
+    FABulousClockNetDiode,
+    FABulousClockPinLayer,
+    FABulousFixPortDiodes,
+    FABulousImprovePlacement,
+    FABulousPortDiodesAtPins,
+)
 from fabulous.fabric_generator.gds_generator.steps.tile_IO_placement import (
     FABulousTileIOPlacement,
 )
@@ -163,6 +171,15 @@ class TileAreaOptimisation(WhileStep):
         Checker.DisconnectedPins,
         Odb.ReportWireLength,
         Checker.WireLength,
+    ]
+
+    OptionalSteps = [
+        FABulousImprovePlacement,
+        FABulousClockNDR,
+        FABulousClockPinLayer,
+        FABulousFixPortDiodes,
+        FABulousPortDiodesAtPins,
+        FABulousClockNetDiode,
     ]
 
     config_vars = var
