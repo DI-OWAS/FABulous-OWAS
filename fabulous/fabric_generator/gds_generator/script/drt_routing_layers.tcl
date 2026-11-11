@@ -12,17 +12,19 @@ proc repair_antennas {args} {
     source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
     return [uplevel 1 [list fabulous_drt_repair_antennas {*}$args]]
 }
-if { [info exists ::env(FABULOUS_DRT_TOP_LAYER)] && $::env(FABULOUS_DRT_TOP_LAYER) != "" } {
-    # detailed_route -top_routing_layer is rejected (DRT-0510): DRT takes the layer range from
-    # set_routing_layers. Raise only the signal maximum, right before routing; the guides of
-    # global routing (signals up to RT_MAX_LAYER) are already fixed.
-    rename detailed_route fabulous_detailed_route
-    proc detailed_route {args} {
+# Installed unconditionally and decided per call: the step variables only exist after drt.tcl
+# sources io.tcl (which sources _TCL_ENV_IN), so a check here at load time sees none of them.
+# detailed_route -top_routing_layer is rejected (DRT-0510): DRT takes the layer range from
+# set_routing_layers (guides outside it: DRT-0155). Raise only the signal maximum, right before
+# routing; the global routing guides (signals up to RT_MAX_LAYER) are already fixed.
+rename detailed_route fabulous_detailed_route
+proc detailed_route {args} {
+    if { [info exists ::env(FABULOUS_DRT_TOP_LAYER)] && $::env(FABULOUS_DRT_TOP_LAYER) != "" } {
         set clk_min [expr {[info exists ::env(RT_CLOCK_MIN_LAYER)] ? $::env(RT_CLOCK_MIN_LAYER) : $::env(RT_MIN_LAYER)}]
         set clk_max [expr {[info exists ::env(RT_CLOCK_MAX_LAYER)] ? $::env(RT_CLOCK_MAX_LAYER) : $::env(RT_MAX_LAYER)}]
         puts "\[INFO\] detailed routing up to $::env(FABULOUS_DRT_TOP_LAYER) (FABULOUS_DRT_TOP_LAYER)"
         set_routing_layers -signal $::env(RT_MIN_LAYER)-$::env(FABULOUS_DRT_TOP_LAYER) -clock $clk_min-$clk_max
-        return [uplevel 1 [list fabulous_detailed_route {*}$args]]
     }
+    return [uplevel 1 [list fabulous_detailed_route {*}$args]]
 }
 source $::env(SCRIPTS_DIR)/openroad/drt.tcl
