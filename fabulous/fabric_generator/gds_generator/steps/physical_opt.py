@@ -18,7 +18,7 @@ from importlib import resources
 from librelane.config.variable import Variable
 from librelane.logging.logger import warn
 from librelane.steps.odb import AddRoutingObstructions, OdbpyStep
-from librelane.steps.openroad import DetailedPlacement, OpenROADStep
+from librelane.steps.openroad import DetailedPlacement, DetailedRouting, OpenROADStep
 from librelane.steps.step import Step
 
 
@@ -208,6 +208,33 @@ class FABulousClockBufferRow(OdbpyStep):
         for pattern in self.config["FABULOUS_CLOCK_BUFFER_PATTERNS"]:
             args += ["--pattern", pattern]
         return super().get_command() + args
+
+
+@Step.factory.register()
+class FABulousClockFirstRouting(OpenROADStep):
+    """Route the clock-port nets alone, before global and detailed routing of all nets.
+
+    Fishbone clock: the strip net (UserCLK = UserCLKo feed-through) gets the straight
+    track on the clock pin layer while it is still free; the normal routing then routes
+    the other nets around it and keeps this wiring when it is DRC clean. Uses the
+    routing layer ranges (RT_CLOCK_MIN/MAX_LAYER) and the clock NDR already in the
+    database: insert after FABulous.ClockNDR, before OpenROAD.GlobalRouting.
+    """
+
+    id = "FABulous.ClockFirstRouting"
+    name = "Clock-First Routing"
+
+    config_vars = DetailedRouting.config_vars
+
+    def get_script_path(self) -> str:
+        """Get the path to the clock-first routing script."""
+        return _script("clock_first_route.tcl")
+
+    def prepare_env(self, env: dict, state: object) -> dict:
+        """Pass the clock ports to the script."""
+        env = super().prepare_env(env, state)
+        env["FABULOUS_CLOCK_PORTS"] = " ".join(_clock_ports(self.config))
+        return env
 
 
 @Step.factory.register()
