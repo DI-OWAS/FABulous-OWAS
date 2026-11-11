@@ -9,6 +9,7 @@ None of these steps is part of the default tile flow. A tile enables them throug
       "+Odb.ApplyDEFTemplate": FABulous.ClockPinLayer
       "+FABulous.DiodesOnPorts": FABulous.FixPortDiodes
       "+FABulous.DiodesOnPorts": FABulous.ClockNetDiode
+      "+Odb.ManualGlobalPlacement": FABulous.ClockBufferRow
 """
 
 from decimal import Decimal
@@ -168,6 +169,44 @@ class FABulousClockPinLayer(OdbpyStep):
         for obs in obstructions or []:
             if obs[0] == layer:
                 args += ["--obstruction", ",".join(str(v) for v in obs[1:])]
+        return super().get_command() + args
+
+
+@Step.factory.register()
+class FABulousClockBufferRow(OdbpyStep):
+    """Move the clock buffers under the clock pin track after global placement.
+
+    With the clock pins on a top layer the spine runs straight along the pin track; this
+    step puts the pass and leaf buffers directly under it (x kept, row of the pin y), so
+    the spine needs no drops on lower layers. The buffers are set FIRM: legalisation and
+    placement optimisation place the other cells around them. Insert after
+    Odb.ManualGlobalPlacement.
+    """
+
+    id = "FABulous.ClockBufferRow"
+    name = "Clock Buffer Row"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_CLOCK_BUFFER_PATTERNS",
+            list[str],
+            "Instance name globs of the clock buffers to move under the clock pin "
+            "track.",
+            default=["*clk_pass_buf*", "*clk_leaf_buf*"],
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the clock buffer row script."""
+        return _script("clock_buffer_row.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the clock ports and the buffer patterns to the script."""
+        args = []
+        for port in _clock_ports(self.config):
+            args += ["--clock-port", port]
+        for pattern in self.config["FABULOUS_CLOCK_BUFFER_PATTERNS"]:
+            args += ["--pattern", pattern]
         return super().get_command() + args
 
 
