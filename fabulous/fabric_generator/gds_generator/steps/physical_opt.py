@@ -200,6 +200,40 @@ class FABulousClockBufferRow(OdbpyStep):
 
 
 @Step.factory.register()
+class FABulousClockPassThrough(OdbpyStep):
+    """Remove the clock pass buffer so UserCLK and UserCLKo are one feed-through net.
+
+    Fishbone clock: one driver per row (west IO tile) feeds a TopMetal1 strip that runs
+    unbuffered through the row; the leaf buffers of each tile tap it. Physical only (the
+    RTL clk_buf stays; its simulation model is a wire). Insert after FABulous.ClockPinLayer,
+    before placement.
+    """
+
+    id = "FABulous.ClockPassThrough"
+    name = "Clock Pass-Through"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_CLOCK_PASS_PATTERNS",
+            list[str],
+            "Instance name globs of the clock pass buffers to remove.",
+            default=["*clk_pass_buf*"],
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the pass-through script."""
+        return _script("clock_pass_through.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the instance patterns to the script."""
+        args = []
+        for pattern in self.config["FABULOUS_CLOCK_PASS_PATTERNS"]:
+            args += ["--pattern", pattern]
+        return super().get_command() + args
+
+
+@Step.factory.register()
 class FABulousFixPortDiodes(OdbpyStep):
     """Place every port diode on the free site nearest to its pin and fix it.
 
