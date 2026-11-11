@@ -83,8 +83,9 @@ class FABulousClockNDR(OpenROADStep):
         Variable(
             "FABULOUS_CLOCK_NDR_SPINE_ONLY",
             bool,
-            "Apply the rule only to clock nets with a tile pin (the spine that passes "
-            "the clock to the next tile), not to the leaf nets inside the tile.",
+            "Apply the rule only to clock nets with a tile input pin (the spine from "
+            "the clock input to the buffers), not to the leaf nets inside the tile "
+            "nor to the short stub to the clock output pin.",
             default=False,
         ),
     ]
