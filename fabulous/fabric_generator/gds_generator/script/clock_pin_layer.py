@@ -51,8 +51,9 @@ def clock_pin_layer(
     width = layer.getWidth()
     spacing = layer.getSpacing() + round(clearance * dbu)
     obs = [[round(float(v) * dbu) for v in o.split(",")] for o in obstructions]
-    # The flow adds thin keep-out strips just outside the die edges; only obstructions
-    # that reach into the die can conflict with a pin.
+    # The flow adds thin keep-out strips just outside the die edges. The one at the pin's own
+    # edge always touches the pin; the two edges parallel to the pin's track are checked in
+    # clear() instead (track spacing to the die edge).
     inside = [
         o for o in obs
         if o[0] < die.xMax() and o[2] > die.xMin() and o[1] < die.yMax() and o[3] > die.yMin()
@@ -92,8 +93,15 @@ def clock_pin_layer(
             n_lo = die.yMin() if at_low_edge else die.yMax() - length
         n_hi = n_lo + length
 
+        a_lo, a_hi = (die.yMin(), die.yMax()) if horizontal_layer else (die.xMin(), die.xMax())
+
         def clear(c: int) -> bool:
             t_lo, t_hi = c - half - spacing, c + half + spacing
+            # Keep the layer spacing to the keep-out strip along the parallel die edge: a TopMetal1
+            # pin on the first track (0.82 um from the edge) cannot be reached without a spacing
+            # violation, and DRT pushed half of the strip onto Metal3 (fbt_nocf NPU_ACCUM_N).
+            if t_lo < a_lo or t_hi > a_hi:
+                return False
             m_lo, m_hi = n_lo - spacing, n_hi + spacing
             for x1, y1, x2, y2 in inside:
                 tx1, tx2, nx1, nx2 = (y1, y2, x1, x2) if horizontal_layer else (x1, x2, y1, y2)
