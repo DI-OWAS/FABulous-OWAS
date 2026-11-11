@@ -7,6 +7,11 @@ instance keeps its x position (snapped to the site grid; shifted to the nearest 
 position if fixed cells or an already moved buffer are in the way) and moves to the row
 whose y range contains the clock pin centre. The instances are set FIRM, so legalisation
 and placement optimisation keep them and legalise the other cells around them.
+
+--at-output-pin: each instance goes next to the tile pin that its output net drives
+instead (row of that pin's centre, against the pin's die edge). Used for the fishbone
+row drivers in the west IO supertiles (one buffer per row, each at its own UserCLKo
+pin).
 """
 
 import fnmatch
@@ -17,6 +22,26 @@ from librelane.scripts.odbpy.reader import click_odb
 
 from fabulous.fabric_generator.gds_generator.script.odb_protocol import OdbReaderLike
 
+OUT_PINS = {"X", "Y", "Z", "Q"}
+
+
+def _pin_centre(bterm):  # noqa: ANN001, ANN202
+    for bp in bterm.getBPins():
+        for b in bp.getBoxes():
+            return (b.xMin() + b.xMax()) // 2, (b.yMin() + b.yMax()) // 2
+    return None
+
+
+def _row_at(rows, y):  # noqa: ANN001, ANN202
+    return min(
+        rows,
+        key=lambda r: (
+            0
+            if r.getBBox().yMin() <= y < r.getBBox().yMax()
+            else min(abs(r.getBBox().yMin() - y), abs(r.getBBox().yMax() - y))
+        ),
+    )
+
 
 @click.option("--clock-port", "clock_ports", multiple=True, required=True)
 @click.option(
@@ -26,64 +51,109 @@ from fabulous.fabric_generator.gds_generator.script.odb_protocol import OdbReade
     required=True,
     help="Instance name glob of a clock buffer to move.",
 )
+@click.option(
+    "--at-output-pin",
+    is_flag=True,
+    default=False,
+    help="Place each buffer next to the pin its output net drives.",
+)
+@click.option(
+    "--gap-sites",
+    type=int,
+    default=4,
+    help=(
+        "Free sites between a moved buffer and its moved diodes (FIRM cells: DPL "
+        "cannot shift them to make room for DPL_CELL_PADDING; use 2 x padding)."
+    ),
+)
 @click.command()
 @click_odb
 def main(
     reader: OdbReaderLike,
     clock_ports: tuple[str, ...],
     patterns: tuple[str, ...],
+    at_output_pin: bool,
+    gap_sites: int,
 ) -> None:
     """Move the clock buffers into the cell row under the clock pin track."""
     block = reader.block
     dbu = block.getDbUnitsPerMicron()
-    ys = []
-    for port in clock_ports:
-        bt = block.findBTerm(port)
-        if bt is None:
-            continue
-        for bp in bt.getBPins():
-            for b in bp.getBoxes():
-                ys.append((b.yMin() + b.yMax()) // 2)
-    if not ys:
-        raise SystemExit(f"clock_buffer_row: no pin shape for {clock_ports}")
-    y_pin = ys[0]
     rows = list(block.getRows())
-    row = min(
-        rows,
-        key=lambda r: (
-            0
-            if r.getBBox().yMin() <= y_pin < r.getBBox().yMax()
-            else min(abs(r.getBBox().yMin() - y_pin), abs(r.getBBox().yMax() - y_pin))
-        ),
-    )
-    rb = row.getBBox()
-    site_w = row.getSite().getWidth()
-    x0 = rb.xMin()
+    die = block.getDieArea()
 
-    obstacles = []
+    y_pin = None
+    if not at_output_pin:
+        ys = []
+        for port in clock_ports:
+            bt = block.findBTerm(port)
+            if bt is None:
+                continue
+            c = _pin_centre(bt)
+            if c:
+                ys.append(c[1])
+        if not ys:
+            raise SystemExit(f"clock_buffer_row: no pin shape for {clock_ports}")
+        y_pin = ys[0]
+
+    fixed = []
     for inst in block.getInsts():
-        if not inst.isFixed():
-            continue
-        b = inst.getBBox()
-        if b.yMin() < rb.yMax() and b.yMax() > rb.yMin():
-            obstacles.append((b.xMin(), b.xMax()))
+        if inst.isFixed():
+            b = inst.getBBox()
+            fixed.append((b.xMin(), b.xMax(), b.yMin(), b.yMax()))
     for blk in block.getBlockages():
         b = blk.getBBox()
-        if b.yMin() < rb.yMax() and b.yMax() > rb.yMin():
-            obstacles.append((b.xMin(), b.xMax()))
+        fixed.append((b.xMin(), b.xMax(), b.yMin(), b.yMax()))
+    moved = []
 
     targets = [
         i
         for i in block.getInsts()
         if any(fnmatch.fnmatch(i.getName(), p) for p in patterns)
     ]
-    targets.sort(key=lambda i: i.getLocation()[0])
-    for inst in targets:
-        w = inst.getMaster().getWidth()
-        x_want = x0 + round((inst.getLocation()[0] - x0) / site_w) * site_w
-        span = (rb.xMax() - x0) // site_w + 1
+    if at_output_pin:
+        plan = []
+        for inst in targets:
+            outs = [
+                it
+                for it in inst.getITerms()
+                if it.getMTerm().getName() in OUT_PINS and it.getNet()
+            ]
+            if not outs:  # e.g. an antenna diode named after the buffer pin
+                info(f"clock_buffer_row: {inst.getName()} has no output, skipped")
+                continue
+            pins = [bt for it in outs for bt in it.getNet().getBTerms()]
+            centres = [c for c in (_pin_centre(bt) for bt in pins) if c]
+            if not centres:
+                raise SystemExit(
+                    f"clock_buffer_row: {inst.getName()} drives no tile pin"
+                )
+            plan.append((inst, centres[0], pins[0].getName()))
+    else:
+        targets.sort(key=lambda i: i.getLocation()[0])
+        plan = [(inst, None, None) for inst in targets]
 
-        def free(x: int, w: int = w) -> bool:
+    for inst, pin_c, pin_name in plan:
+        row = _row_at(rows, pin_c[1] if pin_c else y_pin)
+        rb = row.getBBox()
+        site_w = row.getSite().getWidth()
+        x0 = rb.xMin()
+        w = inst.getMaster().getWidth()
+        if pin_c:
+            # against the pin's die edge: east-edge pin -> right-aligned, west-edge pin
+            # -> left-aligned
+            east = pin_c[0] >= (die.xMin() + die.xMax()) // 2
+            x_ref = rb.xMax() - w if east else x0
+        else:
+            x_ref = inst.getLocation()[0]
+        x_want = x0 + round((x_ref - x0) / site_w) * site_w
+        span = (rb.xMax() - x0) // site_w + 1
+        obstacles = [
+            (a, b)
+            for a, b, y0, y1 in fixed + moved
+            if y0 < rb.yMax() and y1 > rb.yMin()
+        ]
+
+        def free(x, obstacles=obstacles, w=w, x0=x0, rb=rb):  # noqa: ANN001, ANN202
             if x < x0 or x + w > rb.xMax():
                 return False
             return all(x + w <= a or x >= b for a, b in obstacles)
@@ -105,11 +175,64 @@ def main(
         inst.setOrient(row.getOrient())
         inst.setLocation(x_new, rb.yMin())
         inst.setPlacementStatus("FIRM")
-        obstacles.append((x_new, x_new + w))
+        moved.append((x_new, x_new + w, rb.yMin(), rb.yMax()))
+        to = f" at pin {pin_name}" if pin_name else ""
         info(
             f"clock_buffer_row: {inst.getName()} ({old[0] / dbu:.2f}, "
-            f"{old[1] / dbu:.2f}) -> ({x_new / dbu:.2f}, {rb.yMin() / dbu:.2f}) FIRM"
+            f"{old[1] / dbu:.2f}) -> ({x_new / dbu:.2f}, {rb.yMin() / dbu:.2f}){to} "
+            "FIRM"
         )
+        if pin_c:
+            # Antenna diodes on the buffer's nets were placed next to its old position;
+            # left there, the moved output net detours to them (fb_fish8: up to 268 um).
+            # Put them beside the buffer.
+            for it in inst.getITerms():
+                net = it.getNet()
+                if net is None or net.getSigType() in ("POWER", "GROUND"):
+                    continue
+                for dit in net.getITerms():
+                    d = dit.getInst()
+                    if "antenna" not in d.getMaster().getName() or d.isFixed():
+                        continue
+                    dw = d.getMaster().getWidth()
+                    g = gap_sites * site_w
+                    obst = [
+                        (a, b)
+                        for a, b, y0, y1 in fixed
+                        if y0 < rb.yMax() and y1 > rb.yMin()
+                    ]
+                    obst += [
+                        (a - g, b + g)
+                        for a, b, y0, y1 in moved
+                        if y0 < rb.yMax() and y1 > rb.yMin()
+                    ]
+                    x_d = None
+                    for k in range(span):
+                        for x in (
+                            x_new - g - dw - k * site_w,
+                            x_new + w + g + k * site_w,
+                        ):
+                            if (
+                                x0 <= x
+                                and x + dw <= rb.xMax()
+                                and all(x + dw <= a or x >= b for a, b in obst)
+                            ):
+                                x_d = x
+                                break
+                        if x_d is not None:
+                            break
+                    if x_d is None:
+                        continue
+                    dold = d.getLocation()
+                    d.setOrient(row.getOrient())
+                    d.setLocation(x_d, rb.yMin())
+                    d.setPlacementStatus("FIRM")
+                    moved.append((x_d, x_d + dw, rb.yMin(), rb.yMax()))
+                    info(
+                        f"clock_buffer_row: diode {d.getName()} ({dold[0] / dbu:.2f}, "
+                        f"{dold[1] / dbu:.2f}) -> ({x_d / dbu:.2f}, "
+                        f"{rb.yMin() / dbu:.2f}) FIRM"
+                    )
 
 
 if __name__ == "__main__":
