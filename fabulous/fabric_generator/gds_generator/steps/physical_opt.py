@@ -159,6 +159,14 @@ class FABulousClockPinLayer(OdbpyStep):
             "on the same layer, on top of the layer spacing.",
             default=Decimal(0),
         ),
+        Variable(
+            "FABULOUS_CLOCK_PIN_ROW_PITCH",
+            Decimal | None,
+            "Fabric row pitch in um (e.g. the FLUT height) for supertiles: every pin "
+            "is snapped in its own row with row 0's tracks, so each row gets the "
+            "same pin offset as a single-row tile and abutted pins line up.",
+            default=None,
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -179,6 +187,8 @@ class FABulousClockPinLayer(OdbpyStep):
             "--clearance",
             str(self.config["FABULOUS_CLOCK_PIN_CLEARANCE"]),
         ]
+        if self.config["FABULOUS_CLOCK_PIN_ROW_PITCH"]:
+            args += ["--row-pitch", str(self.config["FABULOUS_CLOCK_PIN_ROW_PITCH"])]
         for pin in pins:
             args += ["--pin", pin]
         obstructions = self.config["ROUTING_OBSTRUCTIONS"]
