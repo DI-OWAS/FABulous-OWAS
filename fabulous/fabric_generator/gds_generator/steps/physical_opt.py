@@ -14,6 +14,7 @@ None of these steps is part of the default tile flow. A tile enables them throug
 
 from decimal import Decimal
 from importlib import resources
+from typing import Literal
 
 from librelane.config.variable import Variable
 from librelane.logging.logger import warn
@@ -86,8 +87,24 @@ class FABulousClockNDR(OpenROADStep):
             bool,
             "Apply the rule only to clock nets with a tile input pin (the spine from "
             "the clock input to the buffers), not to the leaf nets inside the tile "
-            "nor to the short stub to the clock output pin.",
+            "nor to the short stub to the clock output pin. Shorthand for "
+            "FABULOUS_CLOCK_NDR_SCOPE: spine.",
             default=False,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_NDR_SCOPE",
+            Literal["all", "spine", "leaf"] | None,
+            "Clock nets that get the rule: all; spine (nets with a tile input pin); "
+            "leaf (nets without any tile pin, i.e. the leaf buffer outputs to the "
+            "flip-flops). Default: spine if FABULOUS_CLOCK_NDR_SPINE_ONLY, else all.",
+            default=None,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_NDR_LAYERS",
+            list[str] | None,
+            "Routing layers that get the spacing multiplier; the others keep the "
+            "default spacing. Default: all routing layers.",
+            default=None,
         ),
     ]
 
@@ -96,11 +113,15 @@ class FABulousClockNDR(OpenROADStep):
         return _script("clock_ndr.tcl")
 
     def prepare_env(self, env: dict, state: object) -> dict:
-        """Pass the clock ports and the net scope to the script."""
+        """Pass the clock ports, the net scope and the layers to the script."""
         env = super().prepare_env(env, state)
         env["FABULOUS_CLOCK_PORTS"] = " ".join(_clock_ports(self.config))
-        env["FABULOUS_CLOCK_NDR_SPINE_ONLY"] = (
-            "1" if self.config["FABULOUS_CLOCK_NDR_SPINE_ONLY"] else "0"
+        scope = self.config["FABULOUS_CLOCK_NDR_SCOPE"]
+        if scope is None:
+            scope = "spine" if self.config["FABULOUS_CLOCK_NDR_SPINE_ONLY"] else "all"
+        env["FABULOUS_CLOCK_NDR_SCOPE"] = scope
+        env["FABULOUS_CLOCK_NDR_LAYERS"] = " ".join(
+            self.config["FABULOUS_CLOCK_NDR_LAYERS"] or []
         )
         return env
 
