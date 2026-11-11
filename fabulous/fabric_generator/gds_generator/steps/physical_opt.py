@@ -225,6 +225,25 @@ class FABulousClockBufferRow(OdbpyStep):
             "track.",
             default=["*clk_pass_buf*", "*clk_leaf_buf*"],
         ),
+        Variable(
+            "FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN",
+            bool,
+            "Place each buffer next to the tile pin its output drives (row of that "
+            "pin, against its edge) instead of under the first clock pin with x "
+            "kept. For the fishbone row drivers in the west IO supertiles: one "
+            "buffer per row, each at its own TopMetal1 UserCLKo pin, so the strip is "
+            "driven without a long lower-metal route.",
+            default=False,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_BUFFER_GAP_SITES",
+            int,
+            "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN: free sites between the moved "
+            "buffer and the antenna diodes moved beside it. They are FIRM, so "
+            "detailed placement cannot shift them apart for DPL_CELL_PADDING (2 "
+            "sites each side -> 4).",
+            default=4,
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -238,6 +257,12 @@ class FABulousClockBufferRow(OdbpyStep):
             args += ["--clock-port", port]
         for pattern in self.config["FABULOUS_CLOCK_BUFFER_PATTERNS"]:
             args += ["--pattern", pattern]
+        if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
+            args += [
+                "--at-output-pin",
+                "--gap-sites",
+                str(self.config["FABULOUS_CLOCK_BUFFER_GAP_SITES"]),
+            ]
         return super().get_command() + args
 
 
