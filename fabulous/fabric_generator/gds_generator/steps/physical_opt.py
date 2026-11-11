@@ -256,7 +256,16 @@ class FABulousClockFirstRouting(OpenROADStep):
     id = "FABulous.ClockFirstRouting"
     name = "Clock-First Routing"
 
-    config_vars = DetailedRouting.config_vars
+    config_vars = DetailedRouting.config_vars + [
+        Variable(
+            "FABULOUS_CLOCK_FIRST_MIN_LAYER",
+            str | None,
+            "Lowest clock routing layer for this step only (e.g. Metal4, so the strip stays "
+            "on the pin layer). Tiles with a CTS tree must not raise RT_CLOCK_MIN_LAYER "
+            "instead: the tree nets then lose pin access (DRT-1231).",
+            default=None,
+        ),
+    ]
 
     def get_script_path(self) -> str:
         """Get the path to the clock-first routing script."""
