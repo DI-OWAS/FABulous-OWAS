@@ -43,9 +43,20 @@ while { [llength $todo] > 0 } {
     }
 }
 
+# Spacing on all routing layers, or only on FABULOUS_CLOCK_NDR_LAYERS (e.g. Metal3 Metal4 for the
+# leaf nets: 2x spacing on Metal2 blocks pin access where the leaves cross dense logic, 11-10).
+set mult "*$::env(FABULOUS_CLOCK_NDR_SPACING)"
+if { $::env(FABULOUS_CLOCK_NDR_LAYERS) != "" } {
+    set spacing {}
+    foreach layer $::env(FABULOUS_CLOCK_NDR_LAYERS) { lappend spacing $layer $mult }
+    set desc "$::env(FABULOUS_CLOCK_NDR_SPACING)x spacing on $::env(FABULOUS_CLOCK_NDR_LAYERS)"
+} else {
+    set spacing [list $mult]
+    set desc "$::env(FABULOUS_CLOCK_NDR_SPACING)x spacing"
+}
 set ndr_name fabulous_clock_ndr
 if { [$block findNonDefaultRule $ndr_name] == "NULL" } {
-    create_ndr -name $ndr_name -spacing [list "*$::env(FABULOUS_CLOCK_NDR_SPACING)"]
+    create_ndr -name $ndr_name -spacing $spacing
 }
 proc has_input_pin { net } {
     foreach bterm [$net getBTerms] {
@@ -53,12 +64,16 @@ proc has_input_pin { net } {
     }
     return 0
 }
+# Scope: all = every clock net; spine = only nets with a tile input pin (the net from the clock
+# input pin to the buffers; the output stub to the clock output pin is too short to matter and
+# the wider spacing at its pin collides with the edge obstructions); leaf = only nets without any
+# tile pin (buffer outputs to the flip-flops; the fishbone strip is routed first without a rule).
+set scope $::env(FABULOUS_CLOCK_NDR_SCOPE)
 foreach name [dict keys $clock_nets] {
-    # spine only: the net from the clock input pin to the buffers. Leaf nets end at the
-    # flip-flops inside the tile; the output stub (pass buffer to the clock output pin) is
-    # too short to matter, and the wider spacing at its pin collides with the edge obstructions.
-    if { $::env(FABULOUS_CLOCK_NDR_SPINE_ONLY) && ![has_input_pin [dict get $clock_nets $name]] } { continue }
-    puts "\[INFO\] clock NDR ($::env(FABULOUS_CLOCK_NDR_SPACING)x spacing) on net $name"
+    set net [dict get $clock_nets $name]
+    if { $scope == "spine" && ![has_input_pin $net] } { continue }
+    if { $scope == "leaf" && [llength [$net getBTerms]] > 0 } { continue }
+    puts "\[INFO\] clock NDR ($desc, scope $scope) on net $name"
     assign_ndr -ndr $ndr_name -net $name
 }
 
