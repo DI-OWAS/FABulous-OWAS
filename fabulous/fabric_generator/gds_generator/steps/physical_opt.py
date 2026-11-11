@@ -80,6 +80,14 @@ class FABulousClockNDR(OpenROADStep):
             "all routing layers.",
             default=2,
         ),
+        Variable(
+            "FABULOUS_CLOCK_NDR_SPINE_ONLY",
+            bool,
+            "Apply the rule only to clock nets with a tile input pin (the spine from "
+            "the clock input to the buffers), not to the leaf nets inside the tile "
+            "nor to the short stub to the clock output pin.",
+            default=False,
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -87,9 +95,12 @@ class FABulousClockNDR(OpenROADStep):
         return _script("clock_ndr.tcl")
 
     def prepare_env(self, env: dict, state: object) -> dict:
-        """Pass the clock ports to the script."""
+        """Pass the clock ports and the net scope to the script."""
         env = super().prepare_env(env, state)
         env["FABULOUS_CLOCK_PORTS"] = " ".join(_clock_ports(self.config))
+        env["FABULOUS_CLOCK_NDR_SPINE_ONLY"] = (
+            "1" if self.config["FABULOUS_CLOCK_NDR_SPINE_ONLY"] else "0"
+        )
         return env
 
 
