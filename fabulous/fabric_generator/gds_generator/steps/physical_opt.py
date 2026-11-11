@@ -214,6 +214,16 @@ class FABulousClockBufferRow(OdbpyStep):
             "Instance name globs of the clock buffers to move under the clock pin track.",
             default=["*clk_pass_buf*", "*clk_leaf_buf*"],
         ),
+        Variable(
+            "FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN",
+            bool,
+            "Place each buffer next to the tile pin its output drives (row of that pin, "
+            "against its edge) instead of under the first clock pin with x kept. For the "
+            "fishbone row drivers in the west IO supertiles: one buffer per row, each at "
+            "its own TopMetal1 UserCLKo pin, so the strip is driven without a long "
+            "lower-metal route.",
+            default=False,
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -227,6 +237,8 @@ class FABulousClockBufferRow(OdbpyStep):
             args += ["--clock-port", port]
         for pattern in self.config["FABULOUS_CLOCK_BUFFER_PATTERNS"]:
             args += ["--pattern", pattern]
+        if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
+            args.append("--at-output-pin")
         return super().get_command() + args
 
 
