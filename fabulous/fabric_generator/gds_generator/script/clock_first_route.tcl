@@ -40,8 +40,11 @@ puts "\[INFO\] clock-first routing of: $names"
 set iters [expr {[info exists ::env(GRT_OVERFLOW_ITERS)] ? $::env(GRT_OVERFLOW_ITERS) : 50}]
 set_nets_to_route $names
 global_route -congestion_iterations $iters -allow_congestion -verbose
-# only clock nets are routed here: DRT up to the clock max layer (signals may stop lower)
-detailed_route -droute_end_iter $::env(DRT_OPT_ITERS) -or_seed 42 -verbose 1 -top_routing_layer $cf_max \
+# only clock nets are routed here: DRT up to the clock max layer (signals may stop lower; DRT
+# takes its range from set_routing_layers, -top_routing_layer is rejected: DRT-0510)
+set cf_min [expr {[info exists ::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)] && $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER) != "" ? $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER) : [expr {[info exists ::env(RT_CLOCK_MIN_LAYER)] ? $::env(RT_CLOCK_MIN_LAYER) : $::env(RT_MIN_LAYER)}]}]
+set_routing_layers -signal $::env(RT_MIN_LAYER)-$cf_max -clock $cf_min-$cf_max
+detailed_route -droute_end_iter $::env(DRT_OPT_ITERS) -or_seed 42 -verbose 1 \
     -output_drc $::env(STEP_DIR)/clock_first.drc
 
 # per-layer wire length of the pre-routed clock nets (straight strip = only the pin layer
