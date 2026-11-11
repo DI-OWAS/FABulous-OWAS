@@ -127,6 +127,36 @@ def main(reader, clock_ports, patterns, at_output_pin):  # noqa: ANN001, ANN201
         to = f" at pin {pin_name}" if pin_name else ""
         print(f"[INFO] clock_buffer_row: {inst.getName()} ({old[0] / dbu:.2f}, {old[1] / dbu:.2f}) -> "
               f"({x_new / dbu:.2f}, {rb.yMin() / dbu:.2f}){to} FIRM")
+        if pin_c:
+            # Antenna diodes on the buffer's nets were placed next to its old position; left there,
+            # the moved output net detours to them (fb_fish8: up to 268 um). Put them beside the buffer.
+            for it in inst.getITerms():
+                net = it.getNet()
+                if net is None or net.getSigType() in ("POWER", "GROUND"):
+                    continue
+                for dit in net.getITerms():
+                    d = dit.getInst()
+                    if "antenna" not in d.getMaster().getName() or d.isFixed():
+                        continue
+                    dw = d.getMaster().getWidth()
+                    obst = [(a, b) for a, b, y0, y1 in fixed + moved if y0 < rb.yMax() and y1 > rb.yMin()]
+                    x_d = None
+                    for k in range(span):
+                        for x in (x_new - dw - k * site_w, x_new + w + k * site_w):
+                            if x0 <= x and x + dw <= rb.xMax() and all(x + dw <= a or x >= b for a, b in obst):
+                                x_d = x
+                                break
+                        if x_d is not None:
+                            break
+                    if x_d is None:
+                        continue
+                    dold = d.getLocation()
+                    d.setOrient(row.getOrient())
+                    d.setLocation(x_d, rb.yMin())
+                    d.setPlacementStatus("FIRM")
+                    moved.append((x_d, x_d + dw, rb.yMin(), rb.yMax()))
+                    print(f"[INFO] clock_buffer_row: diode {d.getName()} ({dold[0] / dbu:.2f}, {dold[1] / dbu:.2f}) -> "
+                          f"({x_d / dbu:.2f}, {rb.yMin() / dbu:.2f}) FIRM")
 
 
 if __name__ == "__main__":
