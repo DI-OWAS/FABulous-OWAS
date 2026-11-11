@@ -5,7 +5,8 @@ the clock spine runs as a straight line along the pin track; buffers placed furt
 need drops on lower layers, which add capacitance to the clock spine. Each matching
 instance keeps its x position (snapped to the site grid; shifted to the nearest free
 position if fixed cells or an already moved buffer are in the way) and moves to the row
-whose y range contains the clock pin centre. The instances are set FIRM, so legalisation
+whose y range contains the clock pin centre (in supertiles with one clock port per row: the
+pin of the clock port net the buffer's input is on). The instances are set FIRM, so legalisation
 and placement optimisation keep them and legalise the other cells around them.
 
 --at-output-pin: each instance goes next to the tile pin that its output net drives
@@ -51,6 +52,7 @@ def main(reader, clock_ports, patterns, at_output_pin, gap_sites):  # noqa: ANN0
     die = block.getDieArea()
 
     y_pin = None
+    y_by_net = {}  # clock port net -> its pin y (supertiles: one strip per row)
     if not at_output_pin:
         ys = []
         for port in clock_ports:
@@ -60,9 +62,19 @@ def main(reader, clock_ports, patterns, at_output_pin, gap_sites):  # noqa: ANN0
             c = _pin_centre(bt)
             if c:
                 ys.append(c[1])
+                if bt.getNet() is not None:
+                    y_by_net.setdefault(bt.getNet().getName(), (c[1], port))
         if not ys:
             raise SystemExit(f"clock_buffer_row: no pin shape for {clock_ports}")
         y_pin = ys[0]
+
+    def _strip_y(inst):  # noqa: ANN001, ANN202
+        """Pin y of the clock port net the buffer's input is on (first clock port if none)."""
+        for it in inst.getITerms():
+            net = it.getNet()
+            if it.isInputSignal() and net is not None and net.getName() in y_by_net:
+                return y_by_net[net.getName()]
+        return y_pin, clock_ports[0]
 
     fixed = []
     for inst in block.getInsts():
@@ -92,7 +104,10 @@ def main(reader, clock_ports, patterns, at_output_pin, gap_sites):  # noqa: ANN0
         plan = [(inst, None, None) for inst in targets]
 
     for inst, pin_c, pin_name in plan:
-        row = _row_at(rows, pin_c[1] if pin_c else y_pin)
+        strip = None
+        if not pin_c:
+            y_strip, strip = _strip_y(inst)
+        row = _row_at(rows, pin_c[1] if pin_c else y_strip)
         rb = row.getBBox()
         site_w = row.getSite().getWidth()
         x0 = rb.xMin()
@@ -127,7 +142,7 @@ def main(reader, clock_ports, patterns, at_output_pin, gap_sites):  # noqa: ANN0
         inst.setLocation(x_new, rb.yMin())
         inst.setPlacementStatus("FIRM")
         moved.append((x_new, x_new + w, rb.yMin(), rb.yMax()))
-        to = f" at pin {pin_name}" if pin_name else ""
+        to = f" at pin {pin_name}" if pin_name else f" under {strip}"
         print(f"[INFO] clock_buffer_row: {inst.getName()} ({old[0] / dbu:.2f}, {old[1] / dbu:.2f}) -> "
               f"({x_new / dbu:.2f}, {rb.yMin() / dbu:.2f}){to} FIRM")
         if pin_c:
