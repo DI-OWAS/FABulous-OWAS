@@ -29,6 +29,7 @@ from fabulous.fabric_generator.gds_generator.steps.diodes_on_ports import (
     FABulousDiodesOnPorts,
 )
 from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
+    FABulousClockBufferRow,
     FABulousClockNDR,
     FABulousClockNetDiode,
     FABulousClockPinLayer,
@@ -175,6 +176,7 @@ class TileAreaOptimisation(WhileStep):
 
     OptionalSteps = [
         FABulousImprovePlacement,
+        FABulousClockBufferRow,
         FABulousClockNDR,
         FABulousClockPinLayer,
         FABulousFixPortDiodes,
