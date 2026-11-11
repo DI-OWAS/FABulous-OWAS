@@ -12,6 +12,13 @@ if { ![info exists ::block] } { set ::block [ord::get_db_block] }
 
 source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
 source $::env(SCRIPTS_DIR)/openroad/common/set_layer_adjustments.tcl
+# Clock layer floor for this step only (the strip stays on the pin layer; CTS tree nets of
+# the later routing keep RT_CLOCK_MIN_LAYER, raising that broke their pin access: DRT-1231)
+if { [info exists ::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)] && $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER) != "" } {
+    set cf_max [expr {[info exists ::env(RT_CLOCK_MAX_LAYER)] ? $::env(RT_CLOCK_MAX_LAYER) : $::env(RT_MAX_LAYER)}]
+    puts "\[INFO\] clock-first routing: clock layers $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)-$cf_max"
+    set_routing_layers -signal $::env(RT_MIN_LAYER)-$::env(RT_MAX_LAYER) -clock $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)-$cf_max
+}
 
 set block [ord::get_db_block]
 set names {}
