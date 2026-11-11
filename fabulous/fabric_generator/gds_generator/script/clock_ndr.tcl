@@ -48,6 +48,8 @@ if { [$block findNonDefaultRule $ndr_name] == "NULL" } {
     create_ndr -name $ndr_name -spacing [list "*$::env(FABULOUS_CLOCK_NDR_SPACING)"]
 }
 foreach name [dict keys $clock_nets] {
+    # spine only: the nets with a tile pin; leaf nets end at the flip-flops inside the tile
+    if { $::env(FABULOUS_CLOCK_NDR_SPINE_ONLY) && [llength [[dict get $clock_nets $name] getBTerms]] == 0 } { continue }
     puts "\[INFO\] clock NDR ($::env(FABULOUS_CLOCK_NDR_SPACING)x spacing) on net $name"
     assign_ndr -ndr $ndr_name -net $name
 }
