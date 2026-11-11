@@ -67,11 +67,23 @@ class FABulousDetailedRoutingTimed(OpenROAD.DetailedRouting):
             "the repair ignore the layer ranges.",
             default=False,
         ),
+        Variable(
+            "FABULOUS_DRT_TOP_LAYER",
+            str | None,
+            "Top layer for detailed routing when it must lie above RT_MAX_LAYER: "
+            "e.g. signals up to Metal4 (global routing) but the fishbone clock strip "
+            "on TopMetal1 (RT_CLOCK_MAX_LAYER). Without it DRT stops at RT_MAX_LAYER "
+            "and the TopMetal1 clock guides are disconnected (DRT-0218).",
+            default=None,
+        ),
     ]
 
     def get_script_path(self) -> str:
         """Use the layer-aware wrapper of drt.tcl when enabled."""
-        if self.config["FABULOUS_DRT_REPAIR_ROUTING_LAYERS"]:
+        if (
+            self.config["FABULOUS_DRT_REPAIR_ROUTING_LAYERS"]
+            or self.config["FABULOUS_DRT_TOP_LAYER"]
+        ):
             return str(
                 resources.files("fabulous.fabric_generator.gds_generator.script")
                 / "drt_routing_layers.tcl"
