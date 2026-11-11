@@ -224,6 +224,14 @@ class FABulousClockBufferRow(OdbpyStep):
             "lower-metal route.",
             default=False,
         ),
+        Variable(
+            "FABULOUS_CLOCK_BUFFER_GAP_SITES",
+            int,
+            "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN: free sites between the moved buffer and "
+            "the antenna diodes moved beside it. They are FIRM, so detailed placement cannot "
+            "shift them apart for DPL_CELL_PADDING (2 sites each side -> 4).",
+            default=4,
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -238,7 +246,7 @@ class FABulousClockBufferRow(OdbpyStep):
         for pattern in self.config["FABULOUS_CLOCK_BUFFER_PATTERNS"]:
             args += ["--pattern", pattern]
         if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
-            args.append("--at-output-pin")
+            args += ["--at-output-pin", "--gap-sites", str(self.config["FABULOUS_CLOCK_BUFFER_GAP_SITES"])]
         return super().get_command() + args
 
 

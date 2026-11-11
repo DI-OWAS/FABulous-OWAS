@@ -39,9 +39,12 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
               help="Instance name glob of a clock buffer to move.")
 @click.option("--at-output-pin", is_flag=True, default=False,
               help="Place each buffer next to the pin its output net drives.")
+@click.option("--gap-sites", type=int, default=4,
+              help="Free sites between a moved buffer and its moved diodes (FIRM cells: DPL cannot "
+                   "shift them to make room for DPL_CELL_PADDING; use 2 x padding).")
 @click.command()
 @click_odb
-def main(reader, clock_ports, patterns, at_output_pin):  # noqa: ANN001, ANN201
+def main(reader, clock_ports, patterns, at_output_pin, gap_sites):  # noqa: ANN001, ANN201
     block = reader.block
     dbu = block.getDbUnitsPerMicron()
     rows = list(block.getRows())
@@ -139,10 +142,12 @@ def main(reader, clock_ports, patterns, at_output_pin):  # noqa: ANN001, ANN201
                     if "antenna" not in d.getMaster().getName() or d.isFixed():
                         continue
                     dw = d.getMaster().getWidth()
-                    obst = [(a, b) for a, b, y0, y1 in fixed + moved if y0 < rb.yMax() and y1 > rb.yMin()]
+                    g = gap_sites * site_w
+                    obst = [(a, b) for a, b, y0, y1 in fixed if y0 < rb.yMax() and y1 > rb.yMin()]
+                    obst += [(a - g, b + g) for a, b, y0, y1 in moved if y0 < rb.yMax() and y1 > rb.yMin()]
                     x_d = None
                     for k in range(span):
-                        for x in (x_new - dw - k * site_w, x_new + w + k * site_w):
+                        for x in (x_new - g - dw - k * site_w, x_new + w + g + k * site_w):
                             if x0 <= x and x + dw <= rb.xMax() and all(x + dw <= a or x >= b for a, b in obst):
                                 x_d = x
                                 break
