@@ -32,6 +32,14 @@ def _track_positions(block: Any, layer: Any, horizontal: bool) -> list[int]:  # 
     help="x1,y1,x2,y2 in um on the target layer.",
 )
 @click.option("--clearance", type=float, default=0.0)
+@click.option(
+    "--row-pitch",
+    "row_pitch",
+    type=float,
+    default=0.0,
+    help="Fabric row pitch in um (supertiles): snap every pin in its own row, using "
+    "row 0's tracks shifted by the row, so all rows get a single tile's offset.",
+)
 @click.command()
 @click_odb
 def clock_pin_layer(
@@ -40,6 +48,7 @@ def clock_pin_layer(
     pins: tuple[str, ...],
     obstructions: tuple[str, ...],
     clearance: float,
+    row_pitch: float,
 ) -> None:
     """Move the given pins to `layer_name`."""
     block = reader.block
@@ -115,6 +124,16 @@ def clock_pin_layer(
             return True
 
         old = cy if horizontal_layer else cx
+        if row_pitch > 0:
+            # The layer's track pitch need not divide the row pitch (TopMetal1 3.28 vs
+            # FLUT height 230.16), so a supertile's own track grid lands at a different
+            # offset in every row and abutted pins would miss each other. Use row 0's
+            # tracks shifted by whole rows instead (pins of upper rows may then sit off
+            # this tile's track grid).
+            p = round(row_pitch * dbu)
+            o = die.yMin() if horizontal_layer else die.xMin()
+            row = (old - o) // p
+            tracks = [o + row * p + (t - o) for t in tracks if o <= t < o + p]
         candidates = sorted(tracks, key=lambda t: abs(t - old))
         new = next((t for t in candidates if clear(t)), None)
         if new is None:
