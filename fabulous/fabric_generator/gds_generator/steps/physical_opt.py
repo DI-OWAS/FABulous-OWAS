@@ -350,6 +350,14 @@ class FABulousClockStripCheck(OpenROADStep):
             "Fail the step if a strip is not continuous on its layer.",
             default=True,
         ),
+        Variable(
+            "FABULOUS_CLOCK_STRIP_MAX_GAP",
+            Decimal,
+            "Longest allowed gap (um) of the strip on its layer; shorter gaps only "
+            "warn. Default 0: even a 3.4 um dip through one leaf's pin access (two "
+            "via stacks) cost 57.6 ohm (fb_fish20 NPU_CTRL_CFG).",
+            default=Decimal(0),
+        ),
     ]
 
     def get_script_path(self) -> str:
