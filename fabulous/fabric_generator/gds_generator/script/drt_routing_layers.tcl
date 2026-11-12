@@ -9,26 +9,36 @@
 # RT_MAX_LAYER (global routing) while the clock strip uses a higher layer.
 #
 # FIXED nets (the fishbone clock strip, FABulous.ClockFirstRouting): detailed routing leaves them
-# alone, but repair_antennas cannot rebuild their wiring (ANT-0016 "Cannot create wire"). They are
-# ROUTED only during the repair call and FIXED again after it, unless the repair attached a diode
-# to the net (that new pin needs routing; the net then stays ROUTED, with a warning).
+# alone, but after a detailed routing repair_antennas rewrites the wires of the routed nets from the
+# router's own result: a FIXED net fails there (ANT-0016 "Cannot create wire"), a ROUTED one loses
+# its wire and the next round reroutes it (fbt20_s NPU_ACCUM_S: strip off TopMetal1). So each
+# FIXED wire is saved on a temporary net (dbWire::append), the net is ROUTED for the repair call,
+# then its wire is restored and it is FIXED again. If the repair connected a diode to the net, the
+# restored wire is kept but the net stays ROUTED so the next round can connect the diode.
 rename repair_antennas fabulous_drt_repair_antennas
 proc repair_antennas {args} {
     source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
-    set fixed {}
-    foreach net [[ord::get_db_block] getNets] {
-        if { [$net getWireType] == "FIXED" } {
-            lappend fixed [list $net [llength [$net getITerms]]]
-            $net setWireType ROUTED
-        }
+    set block [ord::get_db_block]
+    set saved {}
+    foreach net [$block getNets] {
+        if { [$net getWireType] != "FIXED" || [$net getWire] == "NULL" } { continue }
+        set tmp [odb::dbNet_create $block "_fabulous_saved_[llength $saved]"]
+        [odb::dbWire_create $tmp] append [$net getWire]
+        lappend saved [list $net $tmp [llength [$net getITerms]]]
+        $net setWireType ROUTED
     }
     set result [uplevel 1 [list fabulous_drt_repair_antennas {*}$args]]
-    foreach item $fixed {
-        lassign $item net n
-        if { [llength [$net getITerms]] == $n && [$net getWire] != "NULL" } {
+    foreach item $saved {
+        lassign $item net tmp n
+        if { [$net getWire] != "NULL" } { odb::dbWire_destroy [$net getWire] }
+        [odb::dbWire_create $net] append [$tmp getWire]
+        odb::dbNet_destroy $tmp
+        if { [llength [$net getITerms]] == $n } {
             $net setWireType FIXED
+            puts "\[INFO\] antenna repair: wire of FIXED net [$net getName] restored"
         } else {
-            puts "\[WARNING\] antenna repair changed the FIXED net [$net getName]; it stays ROUTED"
+            puts "\[WARNING\] antenna repair connected [expr {[llength [$net getITerms]] - $n}] pin(s) to\
+                the FIXED net [$net getName]: wire restored, net left ROUTED"
         }
     }
     return $result
