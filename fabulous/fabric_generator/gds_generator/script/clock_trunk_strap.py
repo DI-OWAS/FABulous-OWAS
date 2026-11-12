@@ -1,0 +1,165 @@
+"""OpenDB script: widen the fabric-level clock trunk with a strap on the same net.
+
+Fishbone clock: the eFPGA-level UserCLK net runs as one long wire (the trunk) beside the
+west IO column and taps every row driver. Its resistance sets most of the remaining skew
+between rows (fb_fish20: Metal4 0.6 um x 3757 um, 645 ohm; a what-if with R x0.075 gave
+all registers ~64 ps instead of ~189 ps). The router cannot draw a wide trunk with narrow
+taps to the tile pins (a non-default rule applies to the whole net), so after detailed
+routing this script adds one wide rectangle on the trunk layer over the longest straight
+run of the net, as special wiring of the same net (same potential, merged geometry).
+
+The strap keeps the trunk's edge on the side of the tiles and grows towards the die
+edge, up to the requested width, staying clear of every other shape on the layer (other
+nets' wires and special wires, instance obstructions and pins) by the layer spacing plus
+a margin. It fails rather than shrink below half the requested width.
+
+Run after detailed routing of the stitched fabric (macro-only, no std cells).
+"""
+
+import click
+import odb
+from librelane.scripts.odbpy.reader import click_odb
+
+
+def _segments(wire, layer_name):  # noqa: ANN001, ANN202
+    """Straight vertical segments of a wire on one layer: (x, y0, y1, width)."""
+    dec = odb.dbWireDecoder()
+    dec.begin(wire)
+    segs, prev = [], None
+    while True:
+        op = dec.next()
+        if op == odb.dbWireDecoder.END_DECODE:
+            break
+        if op in (odb.dbWireDecoder.POINT, odb.dbWireDecoder.POINT_EXT):
+            pt = dec.getPoint()
+            layer = dec.getLayer()
+            if prev is not None and layer.getName() == layer_name and prev[0] == pt[0] and prev[1] != pt[1]:
+                segs.append((pt[0], min(prev[1], pt[1]), max(prev[1], pt[1])))
+            prev = (pt[0], pt[1])
+        elif op in (odb.dbWireDecoder.PATH, odb.dbWireDecoder.JUNCTION,
+                    odb.dbWireDecoder.SHORT, odb.dbWireDecoder.VWIRE):
+            prev = None
+    return segs
+
+
+def _shapes(wire, layer_name, half):  # noqa: ANN001, ANN202
+    """Rectangles of a wire on one layer: straight segments (default width) and via pads."""
+    dec = odb.dbWireDecoder()
+    dec.begin(wire)
+    rects, prev = [], None
+    while True:
+        op = dec.next()
+        if op == odb.dbWireDecoder.END_DECODE:
+            break
+        if op in (odb.dbWireDecoder.POINT, odb.dbWireDecoder.POINT_EXT):
+            pt = dec.getPoint()
+            if prev is not None and dec.getLayer().getName() == layer_name:
+                x0, x1 = sorted((prev[0], pt[0]))
+                y0, y1 = sorted((prev[1], pt[1]))
+                rects.append((x0 - half, y0 - half, x1 + half, y1 + half))
+            prev = (pt[0], pt[1])
+        elif op in (odb.dbWireDecoder.VIA, odb.dbWireDecoder.TECH_VIA) and prev is not None:
+            via = dec.getVia() if op == odb.dbWireDecoder.VIA else dec.getTechVia()
+            for b in via.getBoxes():
+                if b.getTechLayer() and b.getTechLayer().getName() == layer_name:
+                    rects.append((b.xMin() + prev[0], b.yMin() + prev[1], b.xMax() + prev[0], b.yMax() + prev[1]))
+        elif op in (odb.dbWireDecoder.PATH, odb.dbWireDecoder.JUNCTION,
+                    odb.dbWireDecoder.SHORT, odb.dbWireDecoder.VWIRE):
+            prev = None
+    return rects
+
+
+@click.option("--net", "net_name", default="UserCLK", show_default=True)
+@click.option("--layer", "layer_name", default="Metal4", show_default=True)
+@click.option("--width", type=float, required=True, help="Strap width in um.")
+@click.option("--margin", type=float, default=0.4, show_default=True,
+              help="Extra clearance (um) to other shapes on the layer, on top of the layer spacing.")
+@click.command()
+@click_odb
+def main(reader, net_name, layer_name, width, margin):  # noqa: ANN001, ANN201
+    block = reader.block
+    tech = reader.db.getTech()
+    dbu = block.getDbUnitsPerMicron()
+    layer = tech.findLayer(layer_name)
+    net = block.findNet(net_name)
+    if net is None or net.getWire() is None:
+        raise SystemExit(f"clock_trunk_strap: net {net_name} has no wire")
+    segs = _segments(net.getWire(), layer_name)
+    if not segs:
+        raise SystemExit(f"clock_trunk_strap: {net_name} has no vertical {layer_name} segment")
+    # the trunk = the x with the longest total vertical run
+    by_x = {}
+    for x, y0, y1 in segs:
+        by_x.setdefault(x, []).append((y0, y1))
+    x_c, runs = max(by_x.items(), key=lambda kv: sum(b - a for a, b in kv[1]))
+    y0, y1 = min(a for a, _ in runs), max(b for _, b in runs)
+    die = block.getDieArea()
+    # which side are the tiles on: the trunk grows away from the nearest instance edge
+    insts = [i.getBBox() for i in block.getInsts()]
+    east = min((b.xMin() for b in insts if b.xMin() >= x_c), default=die.xMax())
+    west = max((b.xMax() for b in insts if b.xMax() <= x_c), default=die.xMin())
+    grow_west = (x_c - west) > (east - x_c)
+    half = layer.getWidth() // 2
+    w = round(width * dbu)
+    space = layer.getSpacing() + round(margin * dbu)
+    if grow_west:
+        xr = x_c + half
+        xl = xr - w
+    else:
+        xl = x_c - half
+        xr = xl + w
+    # obstacles on the layer: other nets' wires and special wires, instance obstructions/pins
+    obst = []
+    for n in block.getNets():
+        if n.getName() == net_name:
+            continue
+        for sw in n.getSWires():
+            for b in sw.getWires():
+                if b.getTechLayer() and b.getTechLayer().getName() == layer_name:
+                    obst.append((b.xMin(), b.yMin(), b.xMax(), b.yMax()))
+        if n.getWire():
+            obst.extend(_shapes(n.getWire(), layer_name, half))
+    for inst in block.getInsts():
+        if inst.getOrient() != "R0":
+            # rotated/mirrored instance: its whole box counts (conservative)
+            bb = inst.getBBox()
+            obst.append((bb.xMin(), bb.yMin(), bb.xMax(), bb.yMax()))
+            continue
+        ox, oy = inst.getOrigin()
+        for ob in inst.getMaster().getObstructions():
+            if ob.getTechLayer() and ob.getTechLayer().getName() == layer_name:
+                obst.append((ob.xMin() + ox, ob.yMin() + oy, ob.xMax() + ox, ob.yMax() + oy))
+        for it in inst.getITerms():
+            if it.getNet() is not None and it.getNet().getName() == net_name:
+                continue
+            for mpin in it.getMTerm().getMPins():
+                for g in mpin.getGeometry():
+                    if g.getTechLayer() and g.getTechLayer().getName() == layer_name:
+                        obst.append((g.xMin() + ox, g.yMin() + oy, g.xMax() + ox, g.yMax() + oy))
+    for bt in block.getBTerms():
+        if bt.getNet() is not None and bt.getNet().getName() == net_name:
+            continue
+        for bp in bt.getBPins():
+            for b in bp.getBoxes():
+                if b.getTechLayer() and b.getTechLayer().getName() == layer_name:
+                    obst.append((b.xMin(), b.yMin(), b.xMax(), b.yMax()))
+    for (a, b, c, d) in obst:
+        if b < y1 + space and d > y0 - space:  # overlaps the strap's y range
+            if grow_west and c <= x_c - half and c + space > xl:
+                xl = c + space
+            if not grow_west and a >= x_c + half and a - space < xr:
+                xr = a - space
+    xl = max(xl, die.xMin() + space)
+    xr = min(xr, die.xMax() - space)
+    got = (xr - xl) / dbu
+    if got < width / 2:
+        raise SystemExit(f"clock_trunk_strap: only {got:.2f} um free for the strap (asked {width})")
+    sw = odb.dbSWire.create(net, "ROUTED")
+    odb.dbSBox.create(sw, layer, xl, y0, xr, y1, "STRIPE")
+    print(f"[INFO] clock_trunk_strap: {net_name} trunk at x {x_c / dbu:.2f}, y {y0 / dbu:.2f}-{y1 / dbu:.2f}: "
+          f"{layer_name} strap x {xl / dbu:.2f}-{xr / dbu:.2f} ({got:.2f} um wide, "
+          f"{'west' if grow_west else 'east'} of the trunk edge), {len(obst)} obstacles on the layer checked")
+
+
+if __name__ == "__main__":
+    main()
