@@ -70,7 +70,7 @@ proc clock_strip_fence {block names layers margin} {
 # Merged x intervals of the horizontal pin-layer wiring and pins must cover the pin-to-pin span
 proc clock_strip_check {block net} {
     set ends [clock_strip_ends $net]
-    if { $ends == "" || [$net getWire] == "NULL" } { return -1 }
+    if { $ends == "" || [$net getWire] == "NULL" } { return -1.0 }
     lassign $ends w e
     set layer [lindex $w 0]
     set iv [list [list [lindex $w 1] [lindex $w 3]] [list [lindex $e 1] [lindex $e 3]]]
@@ -92,17 +92,21 @@ proc clock_strip_check {block net} {
     }
     set dbu [$block getDbUnitsPerMicron]
     set gaps {}
+    set longest 0.0
     set reach [lindex $w 3]
     foreach i [lsort -integer -index 0 $iv] {
         lassign $i a b
-        if { $a > $reach } { lappend gaps "[expr {double($reach) / $dbu}]-[expr {double($a) / $dbu}]" }
+        if { $a > $reach } {
+            lappend gaps "[expr {double($reach) / $dbu}]-[expr {double($a) / $dbu}]"
+            set longest [expr {max($longest, double($a - $reach) / $dbu)}]
+        }
         if { $b > $reach } { set reach $b }
     }
     if { [llength $gaps] } {
         puts "\[WARNING\] clock strip [$net getName]: leaves [$layer getName] at x [join $gaps {, }] um\
-            (lower-layer wiring in series with the strip)"
+            (lower-layer wiring in series with the strip, longest [format %.2f $longest] um)"
     } else {
         puts "\[INFO\] clock strip [$net getName]: continuous on [$layer getName]"
     }
-    return [llength $gaps]
+    return $longest
 }
