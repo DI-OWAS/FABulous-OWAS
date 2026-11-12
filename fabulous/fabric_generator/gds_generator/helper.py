@@ -189,10 +189,13 @@ def get_routing_obstructions(
     # and may break the flow for other PDKs. Revisit before integrating upstream.
     if "TopMetal1" not in provided_layers and "TopMetal1" in layers:
         obstruction_width = 2 * config["PDN_HWIDTH"] + config["PDN_HSPACING"]
+        # the parent's TopMetal1 rows drift against these bands (OWAS top: pitch 46.03 on
+        # the manufacturing grid vs 46.032 here, 0.17 um at the top of the eFPGA)
+        margin = Decimal(config.get("FABULOUS_TM1_BAND_MARGIN") or 0)
         stripe_start = config["PDN_HOFFSET"]
         while stripe_start < height:
             parsed_obstructions["TopMetal1"].append(
-                (0, stripe_start, width, stripe_start + obstruction_width)
+                (0, stripe_start - margin, width, stripe_start + obstruction_width + margin)
             )
             stripe_start += config["PDN_HPITCH"]
 
