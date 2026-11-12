@@ -105,15 +105,17 @@ if { [catch {clock_first_report $block $names} err] } {
 }
 foreach name $names { clock_strip_check $block [$block findNet $name] }
 
-# Main detailed routing keeps a pre-routed net only while it is DRC clean: its repair
-# iterations ripped the strip off its layer next to a signal (fbt20_s NPU_ACCUM_S: strip at
-# 17.60 split at x 695-715 and 1045-1062, 143 ohm instead of ~16). FIXED wiring is not rerouted.
+# The antenna rounds of the detailed routing reroute every net, the pre-routed strip included
+# (fbt20_s NPU_ACCUM_S: strip at 17.60 split at x 695-715 and 1045-1062 in the first round,
+# 143 ohm instead of ~16). Tag the strip nets; the detailed routing step (drt_routing_layers.tcl)
+# makes them FIXED right before routing and keeps their wire through the antenna repairs. Not
+# FIXED here: the antenna repair after global routing cannot handle FIXED nets (ANT-0016).
 if { ![info exists ::env(FABULOUS_CLOCK_STRIP_FIXED)] || $::env(FABULOUS_CLOCK_STRIP_FIXED) } {
     foreach name $names {
         set net [$block findNet $name]
         if { [clock_strip_ends $net] == "" || [$net getWire] == "NULL" } { continue }
-        $net setWireType FIXED
-        puts "\[INFO\] clock-first routing: $name wiring FIXED"
+        odb::dbBoolProperty_create $net fabulous_clock_strip 1
+        puts "\[INFO\] clock-first routing: $name tagged as clock strip (FIXED during detailed routing)"
     }
 }
 

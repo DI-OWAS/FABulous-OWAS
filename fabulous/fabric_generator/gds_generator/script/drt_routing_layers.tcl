@@ -56,6 +56,14 @@ proc detailed_route {args} {
         puts "\[INFO\] detailed routing up to $::env(FABULOUS_DRT_TOP_LAYER) (FABULOUS_DRT_TOP_LAYER)"
         set_routing_layers -signal $::env(RT_MIN_LAYER)-$::env(FABULOUS_DRT_TOP_LAYER) -clock $clk_min-$clk_max
     }
+    # clock strips tagged by FABulous.ClockFirstRouting: FIXED, so no round reroutes them
+    foreach net [[ord::get_db_block] getNets] {
+        set prop [odb::dbBoolProperty_find $net fabulous_clock_strip]
+        if { $prop != "NULL" && [$prop getValue] && [$net getWire] != "NULL" && [$net getWireType] != "FIXED" } {
+            $net setWireType FIXED
+            puts "\[INFO\] detailed routing: clock strip [$net getName] FIXED"
+        }
+    }
     return [uplevel 1 [list fabulous_detailed_route {*}$args]]
 }
 source $::env(SCRIPTS_DIR)/openroad/drt.tcl
