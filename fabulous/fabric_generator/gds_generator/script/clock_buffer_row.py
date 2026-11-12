@@ -9,6 +9,11 @@ whose y range contains the clock pin centre (in supertiles with one clock port p
 pin of the clock port net the buffer's input is on). The instances are set FIRM, so legalisation
 and placement optimisation keep them and legalise the other cells around them.
 
+--at-sink-centroid: the x position comes from the centroid of the pins the instance drives
+(its flip-flops after global placement) instead of its own global placement x, which the
+strip pins at the tile edges can pull away (fb_fish19 FLUT: leaf0 at x 244, its flip-flops
+centred at x 165). Instances without driven pins (diodes) keep their x. Sinks are not moved.
+
 --at-output-pin: each instance goes next to the tile pin that its output net drives
 instead (row of that pin's centre, against the pin's die edge). Used for the fishbone row
 drivers in the west IO supertiles (one buffer per row, each at its own UserCLKo pin).
@@ -40,12 +45,14 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
               help="Instance name glob of a clock buffer to move.")
 @click.option("--at-output-pin", is_flag=True, default=False,
               help="Place each buffer next to the pin its output net drives.")
+@click.option("--at-sink-centroid", is_flag=True, default=False,
+              help="x from the centroid of the driven pins instead of the instance's own x.")
 @click.option("--gap-sites", type=int, default=4,
               help="Free sites between a moved buffer and its moved diodes (FIRM cells: DPL cannot "
                    "shift them to make room for DPL_CELL_PADDING; use 2 x padding).")
 @click.command()
 @click_odb
-def main(reader, clock_ports, patterns, at_output_pin, gap_sites):  # noqa: ANN001, ANN201
+def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, gap_sites):  # noqa: ANN001, ANN201,C901
     block = reader.block
     dbu = block.getDbUnitsPerMicron()
     rows = list(block.getRows())
@@ -100,11 +107,26 @@ def main(reader, clock_ports, patterns, at_output_pin, gap_sites):  # noqa: ANN0
                 raise SystemExit(f"clock_buffer_row: {inst.getName()} drives no tile pin")
             plan.append((inst, centres[0], pins[0].getName()))
     else:
-        targets.sort(key=lambda i: i.getLocation()[0])
-        plan = [(inst, None, None) for inst in targets]
+        def _x_ref(inst):  # noqa: ANN001, ANN202
+            if at_sink_centroid:
+                xs = []
+                for it in inst.getITerms():
+                    if it.getMTerm().getName() in OUT_PINS and it.getNet():
+                        for s_it in it.getNet().getITerms():
+                            if s_it.getInst() != inst:
+                                b = s_it.getInst().getBBox()
+                                xs.append((b.xMin() + b.xMax()) // 2)
+                if xs:
+                    return sum(xs) // len(xs) - inst.getMaster().getWidth() // 2
+            return inst.getLocation()[0]
+        targets.sort(key=_x_ref)
+        plan = [(inst, None, _x_ref(inst)) for inst in targets]
 
     for inst, pin_c, pin_name in plan:
         strip = None
+        x_sink = None if pin_c else pin_name
+        if not pin_c:
+            pin_name = None
         if not pin_c:
             y_strip, strip = _strip_y(inst)
         row = _row_at(rows, pin_c[1] if pin_c else y_strip)
@@ -117,7 +139,7 @@ def main(reader, clock_ports, patterns, at_output_pin, gap_sites):  # noqa: ANN0
             east = pin_c[0] >= (die.xMin() + die.xMax()) // 2
             x_ref = rb.xMax() - w if east else x0
         else:
-            x_ref = inst.getLocation()[0]
+            x_ref = x_sink
         x_want = x0 + round((x_ref - x0) / site_w) * site_w
         span = (rb.xMax() - x0) // site_w + 1
         obstacles = [(a, b) for a, b, y0, y1 in fixed + moved if y0 < rb.yMax() and y1 > rb.yMin()]
