@@ -226,6 +226,14 @@ class FABulousClockBufferRow(OdbpyStep):
             default=["*clk_pass_buf*", "*clk_leaf_buf*"],
         ),
         Variable(
+            "FABULOUS_CLOCK_BUFFER_AT_SINK_CENTROID",
+            bool,
+            "Place each moved buffer at the x centroid of the pins it drives (its "
+            "flip-flops after global placement) instead of its own x; the flip-flops "
+            "are not moved.",
+            default=False,
+        ),
+        Variable(
             "FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN",
             bool,
             "Place each buffer next to the tile pin its output drives (row of that "
@@ -257,6 +265,8 @@ class FABulousClockBufferRow(OdbpyStep):
             args += ["--clock-port", port]
         for pattern in self.config["FABULOUS_CLOCK_BUFFER_PATTERNS"]:
             args += ["--pattern", pattern]
+        if self.config["FABULOUS_CLOCK_BUFFER_AT_SINK_CENTROID"]:
+            args += ["--at-sink-centroid"]
         if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
             args += [
                 "--at-output-pin",
