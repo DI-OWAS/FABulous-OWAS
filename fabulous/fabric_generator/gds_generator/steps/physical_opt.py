@@ -510,3 +510,62 @@ class FABulousClockNetDiode(OdbpyStep):
         for port in _clock_ports(self.config):
             args += ["--clock-port", port]
         return super().get_command() + args
+
+
+@Step.factory.register()
+class FABulousClockTrunkStrap(OdbpyStep):
+    """Widen the fabric-level clock trunk with a strap on the same net (fishbone clock).
+
+    After the detailed routing of the stitched fabric: one wide rectangle on the trunk
+    layer over the longest straight run of the clock net, as special wiring of that net,
+    grown from the trunk edge away from the tiles and kept clear of every other shape on
+    the layer. Insert after `OpenROAD.DetailedRouting` in the fabric flow.
+    """
+
+    id = "FABulous.ClockTrunkStrap"
+    name = "Clock Trunk Strap"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_CLOCK_TRUNK_NET",
+            str,
+            "Fabric-level clock net.",
+            default="UserCLK",
+        ),
+        Variable(
+            "FABULOUS_CLOCK_TRUNK_LAYER",
+            str,
+            "Layer of the trunk and the strap.",
+            default="Metal4",
+        ),
+        Variable(
+            "FABULOUS_CLOCK_TRUNK_WIDTH",
+            Decimal,
+            "Strap width in um.",
+            default=Decimal(8),
+        ),
+        Variable(
+            "FABULOUS_CLOCK_TRUNK_MARGIN",
+            Decimal,
+            "Clearance in um to other shapes on the layer, on top of the layer "
+            "spacing.",
+            default=Decimal("0.4"),
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the trunk strap script."""
+        return _script("clock_trunk_strap.py")
+
+    def get_command(self) -> list[str]:
+        """Pass net, layer, width and margin to the script."""
+        return super().get_command() + [
+            "--net",
+            self.config["FABULOUS_CLOCK_TRUNK_NET"],
+            "--layer",
+            self.config["FABULOUS_CLOCK_TRUNK_LAYER"],
+            "--width",
+            str(self.config["FABULOUS_CLOCK_TRUNK_WIDTH"]),
+            "--margin",
+            str(self.config["FABULOUS_CLOCK_TRUNK_MARGIN"]),
+        ]
