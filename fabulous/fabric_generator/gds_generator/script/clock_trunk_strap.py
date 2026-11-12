@@ -6,7 +6,7 @@ between rows (fb_fish20: Metal4 0.6 um x 3757 um, 645 ohm; a what-if with R x0.0
 all registers ~64 ps instead of ~189 ps). The router cannot draw a wide trunk with narrow
 taps to the tile pins (a non-default rule applies to the whole net), so after detailed
 routing this script adds one wide rectangle on the trunk layer over the longest straight
-run of the net, as special wiring of the same net (same potential, merged geometry).
+run of the net, as a patch (RECT) on the net's own regular wiring (merged geometry).
 
 The strap keeps the trunk's edge on the side of the tiles and grows towards the die
 edge, up to the requested width, staying clear of every other shape on the layer (other
@@ -154,8 +154,18 @@ def main(reader, net_name, layer_name, width, margin):  # noqa: ANN001, ANN201
     got = (xr - xl) / dbu
     if got < width / 2:
         raise SystemExit(f"clock_trunk_strap: only {got:.2f} um free for the strap (asked {width})")
-    sw = odb.dbSWire.create(net, "ROUTED")
-    odb.dbSBox.create(sw, layer, xl, y0, xr, y1, "STRIPE")
+    # Regular wiring of the net, as a patch (DEF "NEW layer ( x y ) RECT ( ... )", like the
+    # router's own min-area patches): special wiring of a non-special net is not written to the
+    # DEF, so the stream-outs never saw it (fb_fish20t first try: strap missing in the GDS).
+    tmp = odb.dbNet.create(block, "_fabulous_trunk_strap")
+    enc = odb.dbWireEncoder()
+    enc.begin(odb.dbWire.create(tmp))
+    enc.newPath(layer, "ROUTED")
+    enc.addPoint(x_c, y0)
+    enc.addRect(xl - x_c, 0, xr - x_c, y1 - y0)
+    enc.end()
+    net.getWire().append(tmp.getWire())
+    odb.dbNet.destroy(tmp)
     print(f"[INFO] clock_trunk_strap: {net_name} trunk at x {x_c / dbu:.2f}, y {y0 / dbu:.2f}-{y1 / dbu:.2f}: "
           f"{layer_name} strap x {xl / dbu:.2f}-{xr / dbu:.2f} ({got:.2f} um wide, "
           f"{'west' if grow_west else 'east'} of the trunk edge), {len(obst)} obstacles on the layer checked")
