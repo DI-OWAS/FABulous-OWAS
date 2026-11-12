@@ -5,6 +5,7 @@
 # route the other nets around it and keep this wiring when it is DRC clean (clock-first
 # test on the 249.60 FLUT, 2026-11-11: the pre-routed clock survived the full routing).
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
+source [file join [file dirname [info script]] clock_strip.tcl]
 read_current_odb
 # set_layer_adjustments.tcl expects these globals
 if { ![info exists ::tech] } { set ::tech [[ord::get_db] getTech] }
@@ -36,6 +37,22 @@ if { [llength $names] == 0 } {
     exit 1
 }
 puts "\[INFO\] clock-first routing of: $names"
+# Strip fence (clock_strip.tcl): the layers between RT_MIN_LAYER and the clock max layer are
+# blocked outside the clock pin columns for this routing only
+set fence {}
+if { [info exists ::env(FABULOUS_CLOCK_STRIP_FENCE)] && $::env(FABULOUS_CLOCK_STRIP_FENCE) != ""
+     && $::env(FABULOUS_CLOCK_STRIP_FENCE) > 0 } {
+    set lo [[$::tech findLayer $::env(RT_MIN_LAYER)] getRoutingLevel]
+    set hi [[$::tech findLayer $cf_max] getRoutingLevel]
+    set fence_layers {}
+    foreach layer [$::tech getLayers] {
+        if { [$layer getType] == "ROUTING" && [$layer getRoutingLevel] >= $lo && [$layer getRoutingLevel] < $hi } {
+            lappend fence_layers $layer
+        }
+    }
+    set margin [expr {int($::env(FABULOUS_CLOCK_STRIP_FENCE) * [$block getDbUnitsPerMicron])}]
+    set fence [clock_strip_fence $block $names $fence_layers $margin]
+}
 
 set iters [expr {[info exists ::env(GRT_OVERFLOW_ITERS)] ? $::env(GRT_OVERFLOW_ITERS) : 50}]
 set_nets_to_route $names
@@ -46,6 +63,7 @@ set cf_min [expr {[info exists ::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)] && $::env(
 set_routing_layers -signal $::env(RT_MIN_LAYER)-$cf_max -clock $cf_min-$cf_max
 detailed_route -droute_end_iter $::env(DRT_OPT_ITERS) -or_seed 42 -verbose 1 \
     -output_drc $::env(STEP_DIR)/clock_first.drc
+foreach obs $fence { odb::dbObstruction_destroy $obs }
 
 # per-layer wire length of the pre-routed clock nets (straight strip = only the pin layer
 # plus short drops to the leaf buffers)
@@ -85,5 +103,6 @@ foreach name $names {
 if { [catch {clock_first_report $block $names} err] } {
     puts "\[WARNING\] clock-first routing: wire report failed: $err"
 }
+foreach name $names { clock_strip_check $block [$block findNet $name] }
 
 write_views
