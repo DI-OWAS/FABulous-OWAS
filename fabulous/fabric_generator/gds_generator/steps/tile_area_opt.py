@@ -124,6 +124,15 @@ var = [
     tile_logical_width_variable,
     tile_logical_height_variable,
     Variable(
+        "FABULOUS_TM1_BAND_MARGIN",
+        Decimal,
+        "Margin (um) added on both sides of the TopMetal1 routing obstruction over "
+        "each PDN stripe band, so tile signals keep the spacing to the parent's "
+        "TopMetal1 rows although those drift against the bands (parent pitch on the "
+        "manufacturing grid).",
+        default=Decimal(0),
+    ),
+    Variable(
         "FABULOUS_BASE_OPTIMISATION_ITERATION_START",
         int,
         "The base iteration number to start from for optimisations.",
