@@ -290,6 +290,15 @@ class FABulousClockFirstRouting(OpenROADStep):
             "(DRT-1231).",
             default=None,
         ),
+        Variable(
+            "FABULOUS_CLOCK_STRIP_FENCE",
+            Decimal | None,
+            "Fence for this step: the layers between RT_MIN_LAYER and the clock max "
+            "layer are blocked outside columns around the clock pins (pin box "
+            "widened by this margin, um), so the strip cannot dip below its layer "
+            "between close leaf buffers. 0 or None: no fence.",
+            default=Decimal(2),
+        ),
     ]
 
     def get_script_path(self) -> str:
