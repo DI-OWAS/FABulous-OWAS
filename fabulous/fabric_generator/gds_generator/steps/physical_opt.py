@@ -299,11 +299,52 @@ class FABulousClockFirstRouting(OpenROADStep):
             "between close leaf buffers. 0 or None: no fence.",
             default=Decimal(2),
         ),
+        Variable(
+            "FABULOUS_CLOCK_STRIP_FIXED",
+            bool,
+            "Mark the routed strip nets FIXED after this step, so the main detailed "
+            "routing cannot rip them up in its repair iterations (it did next to a "
+            "TopMetal1 signal, fbt20_s NPU_ACCUM_S).",
+            default=True,
+        ),
     ]
 
     def get_script_path(self) -> str:
         """Get the path to the clock-first routing script."""
         return _script("clock_first_route.tcl")
+
+    def prepare_env(self, env: dict, state: object) -> dict:
+        """Pass the clock ports to the script."""
+        env = super().prepare_env(env, state)
+        env["FABULOUS_CLOCK_PORTS"] = " ".join(_clock_ports(self.config))
+        return env
+
+
+@Step.factory.register()
+class FABulousClockStripCheck(OpenROADStep):
+    """Check the clock strips after the final routing (fishbone clock).
+
+    Every clock-port net whose two outermost pins share a layer and a centre y must run
+    on that layer from pin to pin; lower-layer wiring in series with the strip is
+    reported and, with FABULOUS_CLOCK_STRIP_CHECK_FAIL, fails the step. Insert after the
+    detailed routing.
+    """
+
+    id = "FABulous.ClockStripCheck"
+    name = "Clock Strip Check"
+
+    config_vars = OpenROADStep.config_vars + [
+        Variable(
+            "FABULOUS_CLOCK_STRIP_CHECK_FAIL",
+            bool,
+            "Fail the step if a strip is not continuous on its layer.",
+            default=True,
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the strip check script."""
+        return _script("clock_strip_final_check.tcl")
 
     def prepare_env(self, env: dict, state: object) -> dict:
         """Pass the clock ports to the script."""
