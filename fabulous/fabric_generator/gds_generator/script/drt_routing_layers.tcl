@@ -7,10 +7,31 @@
 #
 # FABULOUS_DRT_TOP_LAYER: detailed routing up to that layer, for tiles whose signals stop at
 # RT_MAX_LAYER (global routing) while the clock strip uses a higher layer.
+#
+# FIXED nets (the fishbone clock strip, FABulous.ClockFirstRouting): detailed routing leaves them
+# alone, but repair_antennas cannot rebuild their wiring (ANT-0016 "Cannot create wire"). They are
+# ROUTED only during the repair call and FIXED again after it, unless the repair attached a diode
+# to the net (that new pin needs routing; the net then stays ROUTED, with a warning).
 rename repair_antennas fabulous_drt_repair_antennas
 proc repair_antennas {args} {
     source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
-    return [uplevel 1 [list fabulous_drt_repair_antennas {*}$args]]
+    set fixed {}
+    foreach net [[ord::get_db_block] getNets] {
+        if { [$net getWireType] == "FIXED" } {
+            lappend fixed [list $net [llength [$net getITerms]]]
+            $net setWireType ROUTED
+        }
+    }
+    set result [uplevel 1 [list fabulous_drt_repair_antennas {*}$args]]
+    foreach item $fixed {
+        lassign $item net n
+        if { [llength [$net getITerms]] == $n && [$net getWire] != "NULL" } {
+            $net setWireType FIXED
+        } else {
+            puts "\[WARNING\] antenna repair changed the FIXED net [$net getName]; it stays ROUTED"
+        }
+    }
+    return $result
 }
 # Installed unconditionally and decided per call: the step variables only exist after drt.tcl
 # sources io.tcl (which sources _TCL_ENV_IN), so a check here at load time sees none of them.

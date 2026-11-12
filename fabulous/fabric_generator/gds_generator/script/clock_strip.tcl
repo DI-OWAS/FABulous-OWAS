@@ -70,7 +70,7 @@ proc clock_strip_fence {block names layers margin} {
 # Merged x intervals of the horizontal pin-layer wiring and pins must cover the pin-to-pin span
 proc clock_strip_check {block net} {
     set ends [clock_strip_ends $net]
-    if { $ends == "" || [$net getWire] == "NULL" } { return }
+    if { $ends == "" || [$net getWire] == "NULL" } { return -1 }
     lassign $ends w e
     set layer [lindex $w 0]
     set iv [list [list [lindex $w 1] [lindex $w 3]] [list [lindex $e 1] [lindex $e 3]]]
@@ -104,4 +104,5 @@ proc clock_strip_check {block net} {
     } else {
         puts "\[INFO\] clock strip [$net getName]: continuous on [$layer getName]"
     }
+    return [llength $gaps]
 }

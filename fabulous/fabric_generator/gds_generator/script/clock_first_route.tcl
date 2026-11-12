@@ -105,4 +105,16 @@ if { [catch {clock_first_report $block $names} err] } {
 }
 foreach name $names { clock_strip_check $block [$block findNet $name] }
 
+# Main detailed routing keeps a pre-routed net only while it is DRC clean: its repair
+# iterations ripped the strip off its layer next to a signal (fbt20_s NPU_ACCUM_S: strip at
+# 17.60 split at x 695-715 and 1045-1062, 143 ohm instead of ~16). FIXED wiring is not rerouted.
+if { ![info exists ::env(FABULOUS_CLOCK_STRIP_FIXED)] || $::env(FABULOUS_CLOCK_STRIP_FIXED) } {
+    foreach name $names {
+        set net [$block findNet $name]
+        if { [clock_strip_ends $net] == "" || [$net getWire] == "NULL" } { continue }
+        $net setWireType FIXED
+        puts "\[INFO\] clock-first routing: $name wiring FIXED"
+    }
+}
+
 write_views
