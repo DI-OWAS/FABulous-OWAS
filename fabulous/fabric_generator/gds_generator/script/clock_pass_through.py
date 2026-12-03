@@ -27,6 +27,11 @@ def _destroy(kind, obj):  # noqa: ANN001, ANN202
     fn(obj)
 
 
+def _create_inst(block, master, name):  # noqa: ANN001, ANN202
+    fn = getattr(getattr(odb, "dbInst"), "create", None) or odb.dbInst_create
+    return fn(block, master, name)
+
+
 @click.option("--pattern", "patterns", multiple=True, required=True,
               help="Instance name glob of a clock pass buffer to remove.")
 @click.option("--replace-with", default=None, help="Swap the pass buffers for this cell instead of removing them.")
@@ -42,10 +47,16 @@ def main(reader, patterns, replace_with):  # noqa: ANN001, ANN201
         if master is None:
             raise SystemExit(f"clock_pass_through: no cell {replace_with}")
         for inst in insts:
-            old = inst.getMaster().getName()
-            if old != replace_with and not inst.swapMaster(master):
-                raise SystemExit(f"clock_pass_through: cannot swap {inst.getName()} ({old}) for {replace_with}")
-            print(f"[INFO] clock_pass_through: {inst.getName()} {old} -> {replace_with}")
+            # not dbInst.swapMaster: crashes in OpenSTA when no liberty is loaded
+            name, old = inst.getName(), inst.getMaster().getName()
+            nets = {it.getMTerm().getName(): it.getNet() for it in inst.getITerms() if it.getNet() is not None}
+            _destroy("dbInst", inst)
+            new = _create_inst(block, master, name)
+            for it in new.getITerms():
+                net = nets.get(it.getMTerm().getName())
+                if net is not None:
+                    it.connect(net)
+            print(f"[INFO] clock_pass_through: {name} {old} -> {replace_with}")
         return
     for inst in insts:
         terms = {it.getMTerm().getName(): it for it in inst.getITerms()}
