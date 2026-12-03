@@ -7,6 +7,10 @@ connections of its output net (the UserCLKo port and anything else on it) move t
 input net, so UserCLK and UserCLKo become one net. The leaf buffers stay on that net and
 tap the strip. Physical only: the RTL keeps clk_buf, whose simulation model is a wire.
 
+--replace-with CELL: keep the pass buffer but swap it for this (small) cell. For tiles
+whose UserCLKo pin drives nothing and sits far from the strip (NPU_SLICE: 170 um): a
+feed-through would hang that wire on the strip.
+
 Run after the clock pins are on their layer (FABulous.ClockPinLayer), before placement.
 """
 
@@ -26,6 +30,11 @@ def _destroy(kind, obj):  # noqa: ANN001, ANN202
     fn(obj)
 
 
+def _create_inst(block, master, name):  # noqa: ANN001, ANN202
+    fn = getattr(odb.dbInst, "create", None) or odb.dbInst_create
+    return fn(block, master, name)
+
+
 @click.option(
     "--pattern",
     "patterns",
@@ -33,11 +42,17 @@ def _destroy(kind, obj):  # noqa: ANN001, ANN202
     required=True,
     help="Instance name glob of a clock pass buffer to remove.",
 )
+@click.option(
+    "--replace-with",
+    default=None,
+    help="Swap the pass buffers for this cell instead of removing them.",
+)
 @click.command()
 @click_odb
 def main(
     reader: OdbReaderLike,
     patterns: tuple[str, ...],
+    replace_with: str,
 ) -> None:
     """Turn the clock pass buffers into feed-through wires."""
     block = reader.block
@@ -48,6 +63,26 @@ def main(
     ]
     if not insts:
         raise SystemExit(f"clock_pass_through: no instance matches {list(patterns)}")
+    if replace_with:
+        master = reader.db.findMaster(replace_with)
+        if master is None:
+            raise SystemExit(f"clock_pass_through: no cell {replace_with}")
+        for inst in insts:
+            # not dbInst.swapMaster: crashes in OpenSTA when no liberty is loaded
+            name, old = inst.getName(), inst.getMaster().getName()
+            nets = {
+                it.getMTerm().getName(): it.getNet()
+                for it in inst.getITerms()
+                if it.getNet() is not None
+            }
+            _destroy("dbInst", inst)
+            new = _create_inst(block, master, name)
+            for it in new.getITerms():
+                net = nets.get(it.getMTerm().getName())
+                if net is not None:
+                    it.connect(net)
+            info(f"clock_pass_through: {name} {old} -> {replace_with}")
+        return
     for inst in insts:
         terms = {it.getMTerm().getName(): it for it in inst.getITerms()}
         a, x = terms.get("A"), terms.get("X")
