@@ -527,6 +527,12 @@ class FABulousClockTrunkStrap(OdbpyStep):
             "Clearance in um to other shapes on the layer, on top of the layer spacing.",
             default=Decimal("0.4"),
         ),
+        Variable(
+            "FABULOUS_CLOCK_TRUNK_VIA_PITCH",
+            Decimal,
+            "Pitch in um of the via row where the net's wires cross under the strap (0: keep the router's vias).",
+            default=Decimal("0.48"),
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -540,4 +546,5 @@ class FABulousClockTrunkStrap(OdbpyStep):
             "--layer", self.config["FABULOUS_CLOCK_TRUNK_LAYER"],
             "--width", str(self.config["FABULOUS_CLOCK_TRUNK_WIDTH"]),
             "--margin", str(self.config["FABULOUS_CLOCK_TRUNK_MARGIN"]),
+            "--via-pitch", str(self.config["FABULOUS_CLOCK_TRUNK_VIA_PITCH"]),
         ]

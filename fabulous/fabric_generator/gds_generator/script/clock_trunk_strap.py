@@ -13,6 +13,11 @@ edge, up to the requested width, staying clear of every other shape on the layer
 nets' wires and special wires, instance obstructions and pins) by the layer spacing plus
 a margin. It fails rather than shrink below half the requested width.
 
+The router connects the clock pin's wire to the trunk with a single via, which then carries
+the whole fabric clock and delays every row except the pin's own (20 ohm in front of the
+trunk capacitance). Where a wire of the net on the layer below crosses under the strap, the
+script adds a row of the same via, one every --via-pitch um.
+
 Run after detailed routing of the stitched fabric (macro-only, no std cells).
 """
 
@@ -69,14 +74,67 @@ def _shapes(wire, layer_name, half):  # noqa: ANN001, ANN202
     return rects
 
 
+def _net_vias(wire, layer_name):  # noqa: ANN001, ANN202
+    """Tech vias of a wire that reach a layer: (via, x, y)."""
+    dec = odb.dbWireDecoder()
+    dec.begin(wire)
+    vias, prev = [], None
+    while True:
+        op = dec.next()
+        if op == odb.dbWireDecoder.END_DECODE:
+            break
+        if op in (odb.dbWireDecoder.POINT, odb.dbWireDecoder.POINT_EXT):
+            prev = tuple(dec.getPoint()[:2])
+        elif op == odb.dbWireDecoder.TECH_VIA and prev is not None:
+            via = dec.getTechVia()
+            if layer_name in (via.getTopLayer().getName(), via.getBottomLayer().getName()):
+                vias.append((via, *prev))
+    return vias
+
+
+def _crossing_vias(wire, layer, xl, xr, y0, y1, pitch):  # noqa: ANN001, ANN202, PLR0913
+    """Via positions for the wires of the net that run under the strap on the layer below."""
+    vias = [v for v in _net_vias(wire, layer.getName()) if v[0].getTopLayer().getName() == layer.getName()]
+    if not vias:
+        return None, []
+    via = vias[0][0]
+    below = via.getBottomLayer().getName()
+    px = max(b.xMax() for b in via.getBoxes())
+    taken = [(x, y) for _, x, y in vias]
+    new = []
+    dec = odb.dbWireDecoder()
+    dec.begin(wire)
+    prev = None
+    while True:
+        op = dec.next()
+        if op == odb.dbWireDecoder.END_DECODE:
+            break
+        if op in (odb.dbWireDecoder.POINT, odb.dbWireDecoder.POINT_EXT):
+            pt = tuple(dec.getPoint()[:2])
+            if prev is not None and dec.getLayer().getName() == below and prev[1] == pt[1] and y0 <= pt[1] <= y1:
+                a, b = max(min(prev[0], pt[0]), xl) + px, min(max(prev[0], pt[0]), xr) - px
+                for k in range((b - a) // pitch + 1 if b - a >= 2 * pitch else 0):
+                    x = b - k * pitch
+                    if all(abs(x - tx) >= pitch or abs(pt[1] - ty) >= pitch for tx, ty in taken):
+                        new.append((x, pt[1]))
+                        taken.append((x, pt[1]))
+            prev = pt
+        elif op in (odb.dbWireDecoder.PATH, odb.dbWireDecoder.JUNCTION,
+                    odb.dbWireDecoder.SHORT, odb.dbWireDecoder.VWIRE):
+            prev = None
+    return via, new
+
+
 @click.option("--net", "net_name", default="UserCLK", show_default=True)
 @click.option("--layer", "layer_name", default="Metal4", show_default=True)
 @click.option("--width", type=float, required=True, help="Strap width in um.")
 @click.option("--margin", type=float, default=0.4, show_default=True,
               help="Extra clearance (um) to other shapes on the layer, on top of the layer spacing.")
+@click.option("--via-pitch", type=float, default=0.48, show_default=True,
+              help="Pitch (um) of the via row where the net's wires cross under the strap (0: no row).")
 @click.command()
 @click_odb
-def main(reader, net_name, layer_name, width, margin):  # noqa: ANN001, ANN201
+def main(reader, net_name, layer_name, width, margin, via_pitch):  # noqa: ANN001, ANN201, PLR0913
     block = reader.block
     tech = reader.db.getTech()
     dbu = block.getDbUnitsPerMicron()
@@ -163,12 +221,21 @@ def main(reader, net_name, layer_name, width, margin):  # noqa: ANN001, ANN201
     enc.newPath(layer, "ROUTED")
     enc.addPoint(x_c, y0)
     enc.addRect(xl - x_c, 0, xr - x_c, y1 - y0)
+    via, row = None, []
+    if via_pitch > 0:
+        via, row = _crossing_vias(net.getWire(), layer, xl, xr, y0, y1, round(via_pitch * dbu))
+    for x, y in row:
+        enc.newPath(via.getBottomLayer(), "ROUTED")
+        enc.addPoint(x, y)
+        enc.addTechVia(via)
     enc.end()
     net.getWire().append(tmp.getWire())
     odb.dbNet.destroy(tmp)
     print(f"[INFO] clock_trunk_strap: {net_name} trunk at x {x_c / dbu:.2f}, y {y0 / dbu:.2f}-{y1 / dbu:.2f}: "
           f"{layer_name} strap x {xl / dbu:.2f}-{xr / dbu:.2f} ({got:.2f} um wide, "
           f"{'west' if grow_west else 'east'} of the trunk edge), {len(obst)} obstacles on the layer checked")
+    print(f"[INFO] clock_trunk_strap: {len(row)} extra vias {via.getName() if via else '-'} under the strap at "
+          f"{[(x / dbu, y / dbu) for x, y in row]}")
 
 
 if __name__ == "__main__":
