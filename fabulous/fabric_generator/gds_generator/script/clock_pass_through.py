@@ -7,6 +7,10 @@ connections of its output net (the UserCLKo port and anything else on it) move t
 input net, so UserCLK and UserCLKo become one net. The leaf buffers stay on that net and
 tap the strip. Physical only: the RTL keeps clk_buf, whose simulation model is a wire.
 
+--replace-with CELL: keep the pass buffer but swap it for this (small) cell. For tiles whose
+UserCLKo pin drives nothing and sits far from the strip (NPU_SLICE: 170 um): a feed-through would
+hang that wire on the strip.
+
 Run after the clock pins are on their layer (FABulous.ClockPinLayer), before placement.
 """
 
@@ -25,13 +29,24 @@ def _destroy(kind, obj):  # noqa: ANN001, ANN202
 
 @click.option("--pattern", "patterns", multiple=True, required=True,
               help="Instance name glob of a clock pass buffer to remove.")
+@click.option("--replace-with", default=None, help="Swap the pass buffers for this cell instead of removing them.")
 @click.command()
 @click_odb
-def main(reader, patterns):  # noqa: ANN001, ANN201
+def main(reader, patterns, replace_with):  # noqa: ANN001, ANN201
     block = reader.block
     insts = [i for i in block.getInsts() if any(fnmatch.fnmatch(i.getName(), p) for p in patterns)]
     if not insts:
         raise SystemExit(f"clock_pass_through: no instance matches {list(patterns)}")
+    if replace_with:
+        master = reader.db.findMaster(replace_with)
+        if master is None:
+            raise SystemExit(f"clock_pass_through: no cell {replace_with}")
+        for inst in insts:
+            old = inst.getMaster().getName()
+            if old != replace_with and not inst.swapMaster(master):
+                raise SystemExit(f"clock_pass_through: cannot swap {inst.getName()} ({old}) for {replace_with}")
+            print(f"[INFO] clock_pass_through: {inst.getName()} {old} -> {replace_with}")
+        return
     for inst in insts:
         terms = {it.getMTerm().getName(): it for it in inst.getITerms()}
         a, x = terms.get("A"), terms.get("X")

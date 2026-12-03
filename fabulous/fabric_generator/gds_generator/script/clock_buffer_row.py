@@ -14,6 +14,10 @@ and placement optimisation keep them and legalise the other cells around them.
 strip pins at the tile edges can pull away (fb_fish19 FLUT: leaf0 at x 244, its flip-flops
 centred at x 165). Instances without driven pins (diodes) keep their x. Sinks are not moved.
 
+--row-offsets: spread the buffers over several rows (offsets from the strip row, used in turn in
+x order), so buffers that switch together do not share one pair of supply rails. Use even offsets:
+neighbouring rows share a rail. Diodes stay in the strip row.
+
 --at-output-pin: each instance goes next to the tile pin that its output net drives
 instead (row of that pin's centre, against the pin's die edge). Used for the fishbone row
 drivers in the west IO supertiles (one buffer per row, each at its own UserCLKo pin).
@@ -47,12 +51,14 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
               help="Place each buffer next to the pin its output net drives.")
 @click.option("--at-sink-centroid", is_flag=True, default=False,
               help="x from the centroid of the driven pins instead of the instance's own x.")
+@click.option("--row-offsets", default="0",
+              help="Comma-separated row offsets from the strip row, used in turn for the buffers.")
 @click.option("--gap-sites", type=int, default=4,
               help="Free sites between a moved buffer and its moved diodes (FIRM cells: DPL cannot "
                    "shift them to make room for DPL_CELL_PADDING; use 2 x padding).")
 @click.command()
 @click_odb
-def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, gap_sites):  # noqa: ANN001, ANN201,C901
+def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_offsets, gap_sites):  # noqa: ANN001, ANN201,C901
     block = reader.block
     dbu = block.getDbUnitsPerMicron()
     rows = list(block.getRows())
@@ -122,6 +128,8 @@ def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, gap_sit
         targets.sort(key=_x_ref)
         plan = [(inst, None, _x_ref(inst)) for inst in targets]
 
+    offsets = [int(o) for o in row_offsets.split(",")]
+    n_on_strip = {}  # strip -> buffers placed so far
     for inst, pin_c, pin_name in plan:
         strip = None
         x_sink = None if pin_c else pin_name
@@ -129,6 +137,10 @@ def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, gap_sit
             pin_name = None
         if not pin_c:
             y_strip, strip = _strip_y(inst)
+            if any(it.getMTerm().getName() in OUT_PINS for it in inst.getITerms()):
+                n = n_on_strip.get(strip, 0)
+                n_on_strip[strip] = n + 1
+                y_strip += offsets[n % len(offsets)] * rows[0].getBBox().dy()
         row = _row_at(rows, pin_c[1] if pin_c else y_strip)
         rb = row.getBBox()
         site_w = row.getSite().getWidth()
