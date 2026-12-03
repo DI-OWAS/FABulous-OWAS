@@ -244,6 +244,14 @@ class FABulousClockBufferRow(OdbpyStep):
             default=False,
         ),
         Variable(
+            "FABULOUS_CLOCK_BUFFER_ROW_OFFSETS",
+            list[int],
+            "Row offsets from the strip row, used in turn for the moved buffers: "
+            "spreads buffers that switch together over several supply rail pairs "
+            "(use even offsets).",
+            default=[0],
+        ),
+        Variable(
             "FABULOUS_CLOCK_BUFFER_GAP_SITES",
             int,
             "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN: free sites between the moved "
@@ -267,6 +275,10 @@ class FABulousClockBufferRow(OdbpyStep):
             args += ["--pattern", pattern]
         if self.config["FABULOUS_CLOCK_BUFFER_AT_SINK_CENTROID"]:
             args += ["--at-sink-centroid"]
+        args += [
+            "--row-offsets="
+            + ",".join(str(o) for o in self.config["FABULOUS_CLOCK_BUFFER_ROW_OFFSETS"])
+        ]
         if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
             args += [
                 "--at-output-pin",
@@ -391,6 +403,12 @@ class FABulousClockPassThrough(OdbpyStep):
             "Instance name globs of the clock pass buffers to remove.",
             default=["*clk_pass_buf*"],
         ),
+        Variable(
+            "FABULOUS_CLOCK_PASS_CELL",
+            str | None,
+            "Swap the pass buffers for this cell instead of removing them (UserCLKo "
+            "pin without load, far from the strip).",
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -402,6 +420,8 @@ class FABulousClockPassThrough(OdbpyStep):
         args = []
         for pattern in self.config["FABULOUS_CLOCK_PASS_PATTERNS"]:
             args += ["--pattern", pattern]
+        if self.config["FABULOUS_CLOCK_PASS_CELL"]:
+            args += ["--replace-with", self.config["FABULOUS_CLOCK_PASS_CELL"]]
         return super().get_command() + args
 
 
