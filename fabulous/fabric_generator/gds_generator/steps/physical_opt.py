@@ -10,6 +10,7 @@ None of these steps is part of the default tile flow. A tile enables them throug
       "+FABulous.DiodesOnPorts": FABulous.FixPortDiodes
       "+FABulous.DiodesOnPorts": FABulous.ClockNetDiode
       "+Odb.ManualGlobalPlacement": FABulous.ClockBufferRow
+      "+FABulous.ClockBufferRow": FABulous.LoadCells
 """
 
 from decimal import Decimal
@@ -475,6 +476,41 @@ class FABulousPortDiodesAtPins(OdbpyStep):
         ]
         for port in _clock_ports(self.config):
             args += ["--skip-port", port]
+        return super().get_command() + args
+
+
+@Step.factory.register()
+class FABulousLoadCells(OdbpyStep):
+    """Add load cells (input on a net, output unconnected but on a net of its own) after global placement.
+
+    For input capacitance at a node: a strobe wire against crosstalk (one cell at each
+    latch), or a clock row driver whose strip is shorter than the others (cells at the
+    driver). The cells are DONT_TOUCH. Insert after Odb.ManualGlobalPlacement (or after the
+    step that follows it), before detailed placement.
+    """
+
+    id = "FABulous.LoadCells"
+    name = "Load Cells"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_LOAD_CELLS",
+            list[str],
+            "Load cells as NET|SINKS|MASTER|COUNT: COUNT 'sink' puts one cell at every sink "
+            "matching the glob SINKS ('instance/pin'), a number puts that many at the net's driver.",
+            default=[],
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the load cell script."""
+        return _script("load_cells.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the load cell specs to the script."""
+        args = []
+        for spec in self.config["FABULOUS_LOAD_CELLS"]:
+            args += ["--spec", spec]
         return super().get_command() + args
 
 
