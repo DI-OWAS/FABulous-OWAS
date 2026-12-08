@@ -7,7 +7,8 @@ Each spec is NET|SINKS|MASTER|COUNT:
   MASTER  load cell master (one signal input, one output)
   COUNT   "sink", or a number of cells placed at the net's driver (instance, else the port)
 The cells are PLACED at those points (detailed placement legalises them) and set DONT_TOUCH, so
-the resizer neither removes nor resizes them. Every output gets its own one-pin net: an instance
+the resizer neither removes nor resizes them; their supply pins are connected here
+(global_connect skips DONT_TOUCH instances). Every output gets its own one-pin net: an instance
 with no connected output counts as a critical disconnected pin in LibreLane's checks.
 Use: input capacitance at a node, for example a strobe wire against crosstalk or a clock row
 driver whose strip is shorter than the others.
@@ -40,6 +41,13 @@ def _point(it):  # noqa: ANN001, ANN202
 def main(reader, specs):  # noqa: ANN001, ANN201
     block = reader.block
     core = block.getCoreArea()
+    # global_connect skips DONT_TOUCH instances: connect the supply pins here
+    supply = {}
+    for n in block.getNets():
+        if n.getSigType() in ("POWER", "GROUND"):
+            supply.setdefault(n.getSigType(), n)
+    if set(supply) != {"POWER", "GROUND"}:
+        raise SystemExit(f"load_cells: supply nets not found ({sorted(supply)})")
     k = 0
     for spec in specs:
         net_name, sinks, master_name, count = spec.split("|")
@@ -72,6 +80,11 @@ def main(reader, specs):  # noqa: ANN001, ANN201
             inst.findITerm(a).connect(net)
             out = odb.dbNet_create(block, f"{name}_{y}")
             inst.findITerm(y).connect(out)
+            for m in master.getMTerms():
+                if m.getSigType() in supply:
+                    it = inst.findITerm(m.getName())
+                    it.connect(supply[m.getSigType()])
+                    it.setSpecial()
             x = min(max(x, core.xMin()), core.xMax() - master.getWidth())
             yy = min(max(yy, core.yMin()), core.yMax() - master.getHeight())
             inst.setLocation(x, yy)
