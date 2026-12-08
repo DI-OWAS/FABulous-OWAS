@@ -37,6 +37,7 @@ from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
     FABulousClockPinLayer,
     FABulousFixPortDiodes,
     FABulousImprovePlacement,
+    FABulousLoadCells,
     FABulousPortDiodesAtPins,
 )
 from fabulous.fabric_generator.gds_generator.steps.tile_IO_placement import (
@@ -195,6 +196,7 @@ class TileAreaOptimisation(WhileStep):
         FABulousFixPortDiodes,
         FABulousPortDiodesAtPins,
         FABulousClockNetDiode,
+        FABulousLoadCells,
     ]
 
     config_vars = var
