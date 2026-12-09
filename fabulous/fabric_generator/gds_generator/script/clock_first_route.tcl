@@ -89,12 +89,23 @@ if { [llength $strips] } {
     puts "\[INFO\] clock-first routing: [llength $drops] drop net(s)"
     if { [llength $drops] } {
         clock_first_route [lmap d $drops {[lindex $d 3] getName}] drops
-        # the strip nets are FIXED in the main detailed routing: a violation left here stays
+        # the strip nets are FIXED in the main detailed routing: a violation left here stays,
+        # unless the strip drawn below covers it (inside the strip rectangle on the strip layer)
         set drc $::env(STEP_DIR)/clock_first_drops.drc
         if { [file exists $drc] } {
-            set f [open $drc]
-            set n [regexp -all -line {^violation type} [read $f]]
-            close $f
+            set rects {}
+            foreach name $strips {
+                set x1 ""
+                foreach d $drops {
+                    if { [[lindex $d 0] getName] == $name } { set x1 [expr {$x1 == "" ? [lindex $d 4] : max($x1, [lindex $d 4])}] }
+                }
+                set r [clock_strip_rect [$block findNet $name] $x1]
+                if { $r != "" } { lappend rects $r }
+            }
+            lassign [clock_strip_drc_uncovered $drc $block $rects] n cov
+            if { $cov } {
+                puts "\[INFO\] clock-first routing: $cov drop DRC violation(s) inside the strip rectangle, covered by the drawn strip"
+            }
             if { $n } {
                 puts "\[ERROR\] clock-first routing: $n DRC violation(s) left in the drops ($drc)"
                 exit 1
@@ -103,7 +114,14 @@ if { [llength $strips] } {
     }
     foreach obs $fence { odb::dbObstruction_destroy $obs }
     set open [clock_strip_merge_drops $drops]
-    foreach name $strips { clock_strip_draw $block [$block findNet $name] }
+    foreach name $strips {
+        # a strip without an east pin ends at its last drop box
+        set x1 ""
+        foreach d $drops {
+            if { [[lindex $d 0] getName] == $name } { set x1 [expr {$x1 == "" ? [lindex $d 4] : max($x1, [lindex $d 4])}] }
+        }
+        clock_strip_draw $block [$block findNet $name] $x1
+    }
     if { $open } {
         puts "\[ERROR\] clock-first routing: $open drop(s) not routed"
         exit 1
