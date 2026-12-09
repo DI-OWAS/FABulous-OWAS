@@ -57,6 +57,29 @@ class FABulousTimingModelInterface:
             )
             self.timing_models[tile_name] = timing_model
 
+    def _model_name(self, tile_name: str) -> str:
+        """Map a supertile name to the timing model of one of its tiles.
+
+        Supertile BELs are emitted under the supertile name; its tiles share one
+        netlist, so any of their models serves.
+
+        Parameters
+        ----------
+        tile_name : str
+            Tile or supertile name.
+
+        Returns
+        -------
+        str
+            A key of `timing_models` if one matches, else `tile_name` unchanged.
+        """
+        if tile_name in self.timing_models:
+            return tile_name
+        for name, model in self.timing_models.items():
+            if model.is_in_which_super_tile == tile_name:
+                return name
+        return tile_name
+
     def pip_delay(self, tile_name: str, src_pip: str, dst_pip: str) -> float:
         """Get the delay for a given pip in the timing model.
 
@@ -130,6 +153,7 @@ class FABulousTimingModelInterface:
         ValueError
             If the timing model for `tile_name` is not available.
         """
+        tile_name = self._model_name(tile_name)
         if tile_name not in self.timing_models:
             raise ValueError(f"Timing model for tile {tile_name!r} not found.")
 
