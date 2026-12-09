@@ -97,15 +97,23 @@ proc clock_strip_draw {block net {x1 ""}} {
         puts "\[ERROR\] clock strip [$net getName]: no east pin and no drop, nothing to draw"
         return
     }
+    # The strip is the FIRST path of the wire and FIXED: the detailed router takes the type of the
+    # first path for the whole net (io.cpp: decoder.getWireType() == FIXED -> frNet::setFixed),
+    # never rips a fixed net up and never writes it back; the net-level wire type is not read.
+    # With a ROUTED first path the router rerouted the whole net in its repair iterations
+    # (fb_fish26bw249: strip broken, 40 um of TopMetal1 replaced by 68 um of Metal3).
     set tmp [odb::dbNet_create $block "_fabulous_strip_draw"]
     set enc [odb::dbWireEncoder]
     $enc begin [odb::dbWire_create $tmp]
-    $enc newPath $layer ROUTED
+    $enc newPath $layer FIXED
     $enc addPoint [lindex $w 1] $y 0
     $enc addPoint $x1 $y 0
     $enc end
-    if { [$net getWire] == "NULL" } { odb::dbWire_create $net }
-    [$net getWire] append [$tmp getWire]
+    if { [$net getWire] != "NULL" } {
+        [$tmp getWire] append [$net getWire]
+        odb::dbWire_destroy [$net getWire]
+    }
+    [odb::dbWire_create $net] append [$tmp getWire]
     odb::dbNet_destroy $tmp
     # global routing guide along the strip: later steps that read the guides (repair_antennas,
     # estimate_parasitics) take a net with a wire and no guides for a detailed-routed design
