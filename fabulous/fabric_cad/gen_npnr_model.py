@@ -11,6 +11,7 @@ placement and routing for user designs.
 
 import string
 from pathlib import Path
+from statistics import mean
 
 from fabulous.custom_exception import InvalidState
 from fabulous.fabric_cad.timing_model.FABulous_timing_model_interface import (
@@ -58,9 +59,10 @@ CARRY_PREDICT_DELAY = 0.5
 DUMMY_PIP_DELAY = 8
 
 # Nanoseconds per unit of the pips.txt delay column. 0.05 reproduces nextpnr's
-# historical hardcoded factor; a delay_model emitting real nanoseconds would
-# set this to 1.0.
+# historical hardcoded factor; a delay_model writes real nanoseconds and uses
+# MODEL_PIP_DELAY_SCALE.
 PIP_DELAY_SCALE = 0.05
+MODEL_PIP_DELAY_SCALE = 1.0
 
 # Representative per-type timing arcs for nextpnr's placement estimate.
 # Static while every instance of a type shares these constants (I0-I3 LUT4);
@@ -79,38 +81,64 @@ LC_ESTIMATE_LINES: list[str] = [
 ]
 
 
+def placement_estimate_text(mean_pip_delay_ns: float | None = None) -> str:
+    """Build the placement_estimate.txt content.
+
+    For a timing model, `delayScale`/`delayOffset` scale with the mean pip delay
+    relative to the placeholder (`DUMMY_PIP_DELAY * PIP_DELAY_SCALE`).
+
+    Parameters
+    ----------
+    mean_pip_delay_ns : float | None
+        Mean pip delay (ns) of a timing-model pips.txt, or None for the placeholder.
+
+    Returns
+    -------
+    str
+        The file content.
+    """
+    pip_scale = PIP_DELAY_SCALE
+    base = f"{BASE_DELAY_DEFAULT}"
+    if mean_pip_delay_ns is not None:
+        pip_scale = MODEL_PIP_DELAY_SCALE
+        scale = mean_pip_delay_ns / (DUMMY_PIP_DELAY * PIP_DELAY_SCALE)
+        base = f"{BASE_DELAY_DEFAULT * scale:.6g}"
+    return (
+        "\n".join(
+            [
+                f"delayScale={base}",
+                f"delayOffset={base}",
+                f"delayEpsilon={DELAY_EPSILON}",
+                f"ripupPenalty={RIPUP_PENALTY}",
+                f"carryPredictDelay={CARRY_PREDICT_DELAY}",
+                f"pipDelayScale={pip_scale}",
+                "BelBegin,FABULOUS_LC",
+                *LC_ESTIMATE_LINES,
+                "BelEnd",
+                "BelBegin,OutPass4_frame_config",
+                *[f"SetupHold,I{p},CLK,{IO_SETUP},{IO_HOLD}" for p in range(4)],
+                "BelEnd",
+                "BelBegin,OutPass4_frame_config_mux",
+                *[f"SetupHold,I{p},CLK,{IO_SETUP},{IO_HOLD}" for p in range(4)],
+                "BelEnd",
+                "BelBegin,InPass4_frame_config",
+                *[f"ClkToOut,O{p},CLK,{IO_CLK_TO_OUT}" for p in range(4)],
+                "BelEnd",
+                "BelBegin,InPass4_frame_config_mux",
+                *[f"ClkToOut,O{p},CLK,{IO_CLK_TO_OUT}" for p in range(4)],
+                "BelEnd",
+            ]
+        )
+        + "\n"
+    )
+
+
 # Full static placement_estimate.txt content: nextpnr placer/router tunables
 # plus one representative estimate block per timed BEL type. All values
 # reproduce nextpnr's historical hardcoded defaults, so P&R behaviour is
 # unchanged.
-PLACEMENT_ESTIMATE_TEXT: str = (
-    "\n".join(
-        [
-            f"delayScale={BASE_DELAY_DEFAULT}",
-            f"delayOffset={BASE_DELAY_DEFAULT}",
-            f"delayEpsilon={DELAY_EPSILON}",
-            f"ripupPenalty={RIPUP_PENALTY}",
-            f"carryPredictDelay={CARRY_PREDICT_DELAY}",
-            f"pipDelayScale={PIP_DELAY_SCALE}",
-            "BelBegin,FABULOUS_LC",
-            *LC_ESTIMATE_LINES,
-            "BelEnd",
-            "BelBegin,OutPass4_frame_config",
-            *[f"SetupHold,I{p},CLK,{IO_SETUP},{IO_HOLD}" for p in range(4)],
-            "BelEnd",
-            "BelBegin,OutPass4_frame_config_mux",
-            *[f"SetupHold,I{p},CLK,{IO_SETUP},{IO_HOLD}" for p in range(4)],
-            "BelEnd",
-            "BelBegin,InPass4_frame_config",
-            *[f"ClkToOut,O{p},CLK,{IO_CLK_TO_OUT}" for p in range(4)],
-            "BelEnd",
-            "BelBegin,InPass4_frame_config_mux",
-            *[f"ClkToOut,O{p},CLK,{IO_CLK_TO_OUT}" for p in range(4)],
-            "BelEnd",
-        ]
-    )
-    + "\n"
-)
+PLACEMENT_ESTIMATE_TEXT: str = placement_estimate_text()
+
 
 # BEL types whose ports are exposed as fabric pins in the per-tile
 # loop; a matching BEL gets a `set_io` constraint line.
@@ -484,5 +512,15 @@ def write_nextpnr_timing_files(
 
     if target in (TimingModelTarget.PIPS, TimingModelTarget.BOTH):
         pip_output_file.write_text(pip_str, encoding="utf-8")
+        # The estimate must match the ns delay column (pipDelayScale, scaled keys).
+        delays: list[float] = []
+        for line in pip_str.splitlines():
+            if line.startswith("#"):
+                continue
+            _, _, _, _, delay, _ = line.split(",")
+            delays.append(float(delay))
+        pip_output_file.with_name("placement_estimate.txt").write_text(
+            placement_estimate_text(mean(delays)), encoding="utf-8"
+        )
     if target in (TimingModelTarget.BELS, TimingModelTarget.BOTH):
         bel_output_file.write_text(bel_v3_str, encoding="utf-8")
