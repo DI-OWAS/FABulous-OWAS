@@ -214,6 +214,47 @@ proc clock_strip_split_drops {block nets half obsvar fence_layers margin} {
     return $drops
 }
 
+# Rectangle the drawn strip of NET will cover: {layer x0 y0 x1 y1} (dbu), from the west pin to the
+# east pin, or to X1 if the strip has no east pin (as clock_strip_draw)
+proc clock_strip_rect {net {x1 ""}} {
+    lassign [clock_strip_ends $net] w e
+    if { $e != "" } { set x1 [lindex $e 3] }
+    if { $x1 == "" } { return "" }
+    return [list [lindex $w 0] [lindex $w 1] [lindex $w 2] $x1 [lindex $w 4]]
+}
+
+# Count the violations in the detailed router report DRC that are not inside one of the strip
+# rectangles RECTS (clock_strip_rect) on its layer. Inside a strip rectangle the drawn strip
+# covers the shape later: e.g. a TopVia pad that sticks out of its drop box by less than the
+# minimum width is a sliver only until the strip is drawn over box and pad
+# (fbz248rdT NPU_ACCUM_S: via 0.08 um off the box centre, 0.01 um sliver).
+# Returns {uncovered covered}.
+proc clock_strip_drc_uncovered {drc block rects} {
+    set dbu [$block getDbUnitsPerMicron]
+    set f [open $drc]
+    set txt [read $f]
+    close $f
+    set unc 0
+    set cov 0
+    foreach v [lrange [regexp -all -inline -indices -line {^violation type} $txt] 0 end] {
+        set from [lindex $v 0]
+        set rest [string range $txt $from end]
+        if { ![regexp {bbox = \(([-0-9.]+), ([-0-9.]+)\) - \(([-0-9.]+), ([-0-9.]+)\) on Layer (\S+)} $rest - a b c d lname] } {
+            incr unc
+            continue
+        }
+        set in 0
+        foreach r $rects {
+            lassign $r layer x0 y0 x1 y1
+            if { [$layer getName] == $lname
+                 && round($a * $dbu) >= $x0 && round($c * $dbu) <= $x1
+                 && round($b * $dbu) >= $y0 && round($d * $dbu) <= $y1 } { set in 1 }
+        }
+        if { $in } { incr cov } else { incr unc }
+    }
+    return [list $unc $cov]
+}
+
 # Move the routed drop wires and their guides onto their strip nets, reconnect the sinks, remove
 # the temporary nets and pins. Returns the number of drops without a wire.
 proc clock_strip_merge_drops {drops} {
