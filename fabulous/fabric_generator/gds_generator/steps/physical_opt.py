@@ -11,6 +11,7 @@ None of these steps is part of the default tile flow. A tile enables them throug
       "+FABulous.DiodesOnPorts": FABulous.ClockNetDiode
       "+Odb.ManualGlobalPlacement": FABulous.ClockBufferRow
       "+FABulous.ClockBufferRow": FABulous.LoadCells
+      "+OpenROAD.Floorplan": FABulous.CoreRows
 """
 
 from decimal import Decimal
@@ -61,6 +62,44 @@ class FABulousImprovePlacement(DetailedPlacement):
     def get_script_path(self) -> str:
         """Get the path to the improve_placement script."""
         return _script("improve_placement.tcl")
+
+
+@Step.factory.register()
+class FABulousCoreRows(OdbpyStep):
+    """Rebuild the cell rows and the core area from an exact core box (after the floorplan).
+
+    `initialize_floorplan` snaps the core's lower-left corner to whole rows, so a tile whose
+    height is not a whole number of rows cannot split the leftover between its top and
+    bottom edge (same rail at both edges, cells inside the outline). This step recreates
+    the rows from `FABULOUS_CORE_AREA` without snapping and updates the core area and the
+    design__core__bbox metric. Insert after OpenROAD.Floorplan. Stripe offsets of the tile
+    PDN are relative to the core, so adjust PDN_VOFFSET when the core's x0 changes.
+    """
+
+    id = "FABulous.CoreRows"
+    name = "Core Rows"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_CORE_AREA",
+            Optional[list[Decimal]],
+            "Core box [x0, y0, x1, y1] in microns. Rows fill it from the lower-left corner "
+            "(whole rows and sites only); the corner must be on the manufacturing grid. "
+            "Required when the step runs.",
+            default=None,
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the core rows script."""
+        return _script("core_rows.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the core box to the script."""
+        if self.config["FABULOUS_CORE_AREA"] is None:
+            raise ValueError("FABulous.CoreRows needs FABULOUS_CORE_AREA")
+        box = " ".join(str(v) for v in self.config["FABULOUS_CORE_AREA"])
+        return super().get_command() + ["--core-area", box]
 
 
 @Step.factory.register()
