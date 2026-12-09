@@ -103,7 +103,14 @@ if { [llength $strips] } {
     }
     foreach obs $fence { odb::dbObstruction_destroy $obs }
     set open [clock_strip_merge_drops $drops]
-    foreach name $strips { clock_strip_draw $block [$block findNet $name] }
+    foreach name $strips {
+        # a strip without an east pin ends at its last drop box
+        set x1 ""
+        foreach d $drops {
+            if { [[lindex $d 0] getName] == $name } { set x1 [expr {$x1 == "" ? [lindex $d 4] : max($x1, [lindex $d 4])}] }
+        }
+        clock_strip_draw $block [$block findNet $name] $x1
+    }
     if { $open } {
         puts "\[ERROR\] clock-first routing: $open drop(s) not routed"
         exit 1

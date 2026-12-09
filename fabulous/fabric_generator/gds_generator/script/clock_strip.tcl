@@ -1,7 +1,9 @@
 # Fishbone clock strip helpers (sourced by clock_first_route.tcl and clock_strip_final_check.tcl).
 #
-# The strip is drawn, not routed: one straight wire on the pin layer from the west pin to the
-# east pin. A routed strip followed the leaf pins: the clock-first router ran it on the pin-layer
+# The strip is drawn, not routed: one straight wire on the layer of the west clock pin, at its
+# centre y, from that pin to the east pin on the same line, or to the last drop where the strip
+# ends inside the tile (NPU_SLICE: pass buffer and leaves; term tiles: UserCLKo on a lower layer
+# at the east edge, routed as a drop). A routed strip followed the leaf pins: the clock-first router ran it on the pin-layer
 # track nearest to the leaf buffer pins between the first and the last leaf (fb_fish25bw249: rows
 # moved by 2.1 um, the strip jogged from 172.64 to 174.92), and where two leaves sat close
 # together it dipped to Metal3 under both (fb_fish19: 64-118 ohm per tile instead of ~3).
@@ -12,27 +14,35 @@
 # the temporary nets. clock_strip_fence keeps the drops in narrow columns; clock_strip_check
 # fails on any pin-layer wiring off the strip line and on gaps in the pin-to-pin span.
 
-# Pin boxes of a net: list of {layer xmin ymin xmax ymax}
+# Pin boxes of a net: list of {layer xmin ymin xmax ymax bterm}
 proc clock_strip_pins {net} {
     set pins {}
     foreach bterm [$net getBTerms] {
         foreach bpin [$bterm getBPins] {
             foreach box [$bpin getBoxes] {
-                lappend pins [list [$box getTechLayer] [$box xMin] [$box yMin] [$box xMax] [$box yMax]]
+                lappend pins [list [$box getTechLayer] [$box xMin] [$box yMin] [$box xMax] [$box yMax] $bterm]
             }
         }
     }
     return $pins
 }
 
-# The two outermost pins of a strip net if they share a layer and a centre y, else ""
+# Strip ends of a clock net: {W E} with W the pin on the die's west edge (the highest layer if
+# there are several) and E the pin on the east edge on the same layer and centre y, or "" if the
+# strip ends inside the tile. "" if the net has no pin on the west edge.
 proc clock_strip_ends {net} {
-    set pins [lsort -integer -index 1 [clock_strip_pins $net]]
-    if { [llength $pins] < 2 } { return "" }
-    set w [lindex $pins 0]
-    set e [lindex $pins end]
-    if { [lindex $w 0] != [lindex $e 0] } { return "" }
-    if { [lindex $w 2] + [lindex $w 4] != [lindex $e 2] + [lindex $e 4] } { return "" }
+    set die [[$net getBlock] getDieArea]
+    set w ""
+    foreach p [clock_strip_pins $net] {
+        if { [lindex $p 1] != [$die xMin] } { continue }
+        if { $w == "" || [[lindex $p 0] getRoutingLevel] > [[lindex $w 0] getRoutingLevel] } { set w $p }
+    }
+    if { $w == "" } { return "" }
+    set e ""
+    foreach p [clock_strip_pins $net] {
+        if { [lindex $p 3] == [$die xMax] && [lindex $p 0] == [lindex $w 0]
+             && [lindex $p 2] + [lindex $p 4] == [lindex $w 2] + [lindex $w 4] } { set e $p }
+    }
     return [list $w $e]
 }
 
@@ -74,33 +84,39 @@ proc clock_strip_fence_windows {block win layers} {
     return $obs
 }
 
-# Draw the strip of NET: one wire on the pin layer of its two outermost pins, at their centre y,
-# from the west edge of the west pin to the east edge of the east pin (no end extension: the
-# pins sit on the die edges). Appended to the net's wire (regular wiring, never special wiring:
-# write_def drops special wiring of a non-special net).
-proc clock_strip_draw {block net} {
+# Draw the strip of NET: one wire on the layer of its west pin, at its centre y, from the west
+# edge of the west pin to the east edge of the east pin, or to X1 (dbu) if the strip has no east
+# pin (no end extension: the pins sit on the die edges). Appended to the net's wire (regular
+# wiring, never special wiring: write_def drops special wiring of a non-special net).
+proc clock_strip_draw {block net {x1 ""}} {
     lassign [clock_strip_ends $net] w e
     set layer [lindex $w 0]
     set y [expr {([lindex $w 2] + [lindex $w 4]) / 2}]
+    if { $e != "" } { set x1 [lindex $e 3] }
+    if { $x1 == "" } {
+        puts "\[ERROR\] clock strip [$net getName]: no east pin and no drop, nothing to draw"
+        return
+    }
     set tmp [odb::dbNet_create $block "_fabulous_strip_draw"]
     set enc [odb::dbWireEncoder]
     $enc begin [odb::dbWire_create $tmp]
     $enc newPath $layer ROUTED
     $enc addPoint [lindex $w 1] $y 0
-    $enc addPoint [lindex $e 3] $y 0
+    $enc addPoint $x1 $y 0
     $enc end
     if { [$net getWire] == "NULL" } { odb::dbWire_create $net }
     [$net getWire] append [$tmp getWire]
     odb::dbNet_destroy $tmp
     set dbu [$block getDbUnitsPerMicron]
     puts "\[INFO\] clock strip [$net getName]: drawn on [$layer getName] at y [expr {double($y) / $dbu}],\
-        x [expr {double([lindex $w 1]) / $dbu}]-[expr {double([lindex $e 3]) / $dbu}]"
+        x [expr {double([lindex $w 1]) / $dbu}]-[expr {double($x1) / $dbu}]"
 }
 
-# Split the sinks of the strip nets NETS onto temporary nets for the drop routing: sinks whose
-# boxes (HALF dbu each side of the sink's x centre, on the strip track, kept clear of the edge
-# pins) would come closer than the layer spacing share one net and one box. Returns
-# {net iterms bterm tmpnet} per temporary net, blocks the pin layers outside the strip channels
+# Split the sinks of the strip nets NETS (ITerms, and pins off the strip line) onto temporary nets
+# for the drop routing: sinks whose boxes (HALF dbu each side of the sink's x centre, on the strip
+# track, kept clear of the edge pins and the east die edge) would come closer than the layer
+# spacing share one net and one box. Returns {net sinks bterm tmpnet box_xmax} per temporary net
+# (sinks: ITerms and BTerms), blocks the pin layers outside the strip channels
 # and FENCE_LAYERS outside a column around each drop (sinks and box, widened by MARGIN dbu);
 # the obstructions are appended to the list named OBSVAR.
 proc clock_strip_split_drops {block nets half obsvar fence_layers margin} {
@@ -116,29 +132,40 @@ proc clock_strip_split_drops {block nets half obsvar fence_layers margin} {
         set y0 [lindex $w 2]
         set y1 [lindex $w 4]
         lappend chans [list $layer [expr {$y0 - $sp}] [expr {$y1 + $sp}]]
+        # box centres on the manufacturing grid (HALF is a multiple of it: half the strip width)
+        set g [[$block getTech] getManufacturingGrid]
         set lo [expr {[lindex $w 3] + $sp + $half}]
-        set hi [expr {[lindex $e 1] - $sp - $half}]
+        set hi [expr {($e != "" ? [lindex $e 1] : [[$block getDieArea] xMax]) - $sp - $half}]
         set sinks {}
         foreach it [$net getITerms] {
             set bb [$it getBBox]
-            set xc [expr {min(max(([$bb xMin] + [$bb xMax]) / 2, $lo), $hi)}]
-            lappend sinks [list $xc $it]
+            set xc [expr {min(max(([$bb xMin] + [$bb xMax]) / 2, $lo), $hi) / $g * $g}]
+            lappend sinks [list $xc $it [$bb xMin] [$bb xMax]]
+        }
+        foreach p [clock_strip_pins $net] {
+            set bt [lindex $p 5]
+            if { $bt == [lindex $w 5] || ($e != "" && $bt == [lindex $e 5]) } { continue }
+            set xc [expr {min(max(([lindex $p 1] + [lindex $p 3]) / 2, $lo), $hi) / $g * $g}]
+            lappend sinks [list $xc $bt [lindex $p 1] [lindex $p 3]]
         }
         set groups {}
         foreach s [lsort -integer -index 0 $sinks] {
-            lassign $s xc it
+            set xc [lindex $s 0]
             if { [llength $groups] && $xc - [lindex $groups end 1] < 2 * $half + $sp } {
                 lset groups end 1 $xc
-                lset groups end 2 [concat [lindex $groups end 2] [list $it]]
+                lset groups end 2 [concat [lindex $groups end 2] [list $s]]
             } else {
-                lappend groups [list $xc $xc [list $it]]
+                lappend groups [list $xc $xc [list $s]]
             }
         }
         foreach g $groups {
-            lassign $g xa xb its
+            lassign $g xa xb group
             set tmp [odb::dbNet_create $block "_fabulous_strip_drop_$n"]
             $tmp setSigType CLOCK
-            foreach it $its {
+            set its {}
+            foreach s $group {
+                set it [lindex $s 1]
+                lappend its $it
                 $it disconnect
                 $it connect $tmp
             }
@@ -147,13 +174,13 @@ proc clock_strip_split_drops {block nets half obsvar fence_layers margin} {
             set bp [odb::dbBPin_create $bt]
             odb::dbBox_create $bp $layer [expr {$xa - $half}] $y0 [expr {$xb + $half}] $y1
             $bp setPlacementStatus FIRM
-            lappend drops [list $net $its $bt $tmp]
+            lappend drops [list $net $its $bt $tmp [expr {$xb + $half}]]
             # fence column: the sinks and the box (a box kept clear of an edge pin can sit beside its sink)
             set x0 [expr {$xa - $half}]
             set x1 [expr {$xb + $half}]
-            foreach it $its {
-                set x0 [expr {min($x0, [[$it getBBox] xMin])}]
-                set x1 [expr {max($x1, [[$it getBBox] xMax])}]
+            foreach s $group {
+                set x0 [expr {min($x0, [lindex $s 2])}]
+                set x1 [expr {max($x1, [lindex $s 3])}]
             }
             lappend win [list [expr {$x0 - $margin}] [expr {$x1 + $margin}]]
             incr n
@@ -200,14 +227,16 @@ proc clock_strip_merge_drops {drops} {
 }
 
 # The strip must be one straight wire: every pin-layer segment of the net on the strip line, their
-# merged x intervals (plus the pins) covering the pin-to-pin span. Pin-layer wiring off the line
+# merged x intervals (plus the pins) covering the span from the west pin to the east pin (or to
+# the east end of the strip if it has no east pin). Pin-layer wiring off the line
 # (a jog or a stub) is reported and returned as -2; otherwise the longest gap in um.
 proc clock_strip_check {block net} {
     set ends [clock_strip_ends $net]
     if { $ends == "" || [$net getWire] == "NULL" } { return -1.0 }
     lassign $ends w e
     set layer [lindex $w 0]
-    set iv [list [list [lindex $w 1] [lindex $w 3]] [list [lindex $e 1] [lindex $e 3]]]
+    set iv [list [list [lindex $w 1] [lindex $w 3]]]
+    if { $e != "" } { lappend iv [list [lindex $e 1] [lindex $e 3]] }
     set ys [expr {[lindex $w 2] + [lindex $w 4]}]
     set off {}
     set dec [odb::dbWireDecoder]
