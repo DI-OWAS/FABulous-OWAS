@@ -107,6 +107,9 @@ proc clock_strip_draw {block net {x1 ""}} {
     if { [$net getWire] == "NULL" } { odb::dbWire_create $net }
     [$net getWire] append [$tmp getWire]
     odb::dbNet_destroy $tmp
+    # global routing guide along the strip: later steps that read the guides (repair_antennas,
+    # estimate_parasitics) take a net with a wire and no guides for a detailed-routed design
+    odb::dbGuide_create $net $layer $layer [odb::new_Rect [lindex $w 1] [lindex $w 2] $x1 [lindex $w 4]] 0
     set dbu [$block getDbUnitsPerMicron]
     puts "\[INFO\] clock strip [$net getName]: drawn on [$layer getName] at y [expr {double($y) / $dbu}],\
         x [expr {double([lindex $w 1]) / $dbu}]-[expr {double($x1) / $dbu}]"
@@ -203,8 +206,8 @@ proc clock_strip_split_drops {block nets half obsvar fence_layers margin} {
     return $drops
 }
 
-# Move the routed drop wires onto their strip nets, reconnect the sinks, remove the temporary
-# nets and pins. Returns the number of drops without a wire.
+# Move the routed drop wires and their guides onto their strip nets, reconnect the sinks, remove
+# the temporary nets and pins. Returns the number of drops without a wire.
 proc clock_strip_merge_drops {drops} {
     set open 0
     foreach d $drops {
@@ -215,6 +218,10 @@ proc clock_strip_merge_drops {drops} {
         } else {
             if { [$net getWire] == "NULL" } { odb::dbWire_create $net }
             [$net getWire] append [$tmp getWire]
+        }
+        # keep the drop's global routing guides on the strip net (see clock_strip_draw)
+        foreach g [$tmp getGuides] {
+            odb::dbGuide_create $net [$g getLayer] [$g getViaLayer] [$g getBox] [$g isCongested]
         }
         foreach it $its {
             $it disconnect
