@@ -13,11 +13,14 @@ foreach port $::env(FABULOUS_CLOCK_PORTS) {
     if { $net == "NULL" } { continue }
     # a gap inside one leaf drop column (two TopVia stacks and a few um of the layer below, a few
     # ohm) is harmless; a gap between leaves (fb_fish19: 17 um and more, 64-118 ohm) is not
-    if { [clock_strip_check $block $net] > $::env(FABULOUS_CLOCK_STRIP_MAX_GAP) } { lappend bad [$net getName] }
+    # -2: wiring on the strip layer off the strip line (a jog or a stub), never allowed
+    set r [clock_strip_check $block $net]
+    if { $r == -2.0 || $r > $::env(FABULOUS_CLOCK_STRIP_MAX_GAP) } { lappend bad [$net getName] }
 }
 if { [llength [lsort -unique $bad]] } {
     if { $::env(FABULOUS_CLOCK_STRIP_CHECK_FAIL) } {
-        puts "\[ERROR\] clock strip broken after final routing (gap > $::env(FABULOUS_CLOCK_STRIP_MAX_GAP) um): [lsort -unique $bad]"
+        puts "\[ERROR\] clock strip broken after final routing (off the strip line or gap >\
+            $::env(FABULOUS_CLOCK_STRIP_MAX_GAP) um): [lsort -unique $bad]"
         exit 1
     }
     puts "\[WARNING\] clock strip broken after final routing: [lsort -unique $bad]"
