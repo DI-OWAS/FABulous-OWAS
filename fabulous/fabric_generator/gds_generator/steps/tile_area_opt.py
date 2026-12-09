@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 from enum import StrEnum
-from typing import cast
+from typing import Optional, cast
 
 from librelane.common import GenericImmutableDict
 from librelane.config.variable import Variable
@@ -133,6 +133,22 @@ var = [
         "TopMetal1 rows although those drift against the bands (parent pitch on the "
         "manufacturing grid).",
         default=Decimal(0),
+    ),
+    Variable(
+        "FABULOUS_EDGE_OBS_OFFSET",
+        Optional[dict[str, Decimal]],  # noqa: UP045 librelane issue
+        "Per routing layer, how far (um) the routing obstruction along all four "
+        "tile edges starts outside the die. Default for layers not given: half the "
+        "layer's minimum spacing from the tech LEF (abutted tiles keep one full "
+        "spacing between their wires). 0 puts the obstruction at the edge.",
+        default=None,
+    ),
+    Variable(
+        "FABULOUS_SIDE_EDGE_OBS_OFFSET",
+        Optional[dict[str, Decimal]],  # noqa: UP045 librelane issue
+        "Per routing layer, overrides FABULOUS_EDGE_OBS_OFFSET for the west and east "
+        "tile edges only.",
+        default=None,
     ),
     Variable(
         "FABULOUS_BASE_OPTIMISATION_ITERATION_START",
