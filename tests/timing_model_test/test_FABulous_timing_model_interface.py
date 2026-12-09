@@ -139,6 +139,17 @@ def test_interface_supertile_bel_uses_member_tile_model(
     member.bel_timing.assert_called_once_with(bel)
 
 
+def test_interface_supertile_pip_uses_member_tile_model(
+    mocker: MockerFixture,
+) -> None:
+    """Supertile switch-matrix pips query a member model, src before dst."""
+    interface, member = _supertile_interface(mocker)
+    member.pip_delay.return_value = 0.5
+
+    assert interface.pip_delay("ST", "SRC", "DST") == 0.5
+    member.pip_delay.assert_called_once_with("SRC", "DST")
+
+
 def test_interface_pip_rejects_unknown_tile() -> None:
     """A name that is neither a tile nor a supertile still fails."""
     interface = FABulousTimingModelInterface.__new__(FABulousTimingModelInterface)

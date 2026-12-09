@@ -10,9 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pytest_mock import MockerFixture
 
 from fabulous.fabric_cad.gen_bitstream_spec import generateBitstreamSpec
 from fabulous.fabric_cad.gen_npnr_model import genNextpnrModel
+from fabulous.fabric_cad.timing_model.models import BelTiming, TimingModelTarget
 from fabulous.fabric_definition.define import IO, Direction, Side
 from fabulous.fabric_definition.fabric import Fabric
 from fabulous.fabric_definition.port import TilePort
@@ -288,6 +290,19 @@ class TestGenNpnrModelSupertile:
         assert "X0Y1,DSP_bot_A0,X0Y1,SUPER_A0,8,DSP_bot_A0.SUPER_A0" in pips
         # The reversed form must NOT be present.
         assert "X0Y1,SUPER_A0,X0Y1,DSP_bot_A0,8,SUPER_A0.DSP_bot_A0" not in pips
+
+    def test_supertile_pip_delay_queried_source_to_sink(
+        self, fabric: Fabric, mocker: MockerFixture
+    ) -> None:
+        """The timing model gets each supertile pip as (supertile, src, sink)."""
+        model = mocker.Mock()
+        model.pip_delay.return_value = 0.5
+        model.bel_timing.return_value = BelTiming()
+
+        pip_str, *_ = genNextpnrModel(fabric, model, target=TimingModelTarget.PIPS)
+
+        model.pip_delay.assert_any_call("DSP", "DSP_bot_A0", "SUPER_A0")
+        assert "X0Y1,DSP_bot_A0,X0Y1,SUPER_A0,0.5,DSP_bot_A0.SUPER_A0" in pip_str
 
     def test_reverse_pip_has_bel_output_as_source(self, fabric: Fabric) -> None:
         pip_str, *_ = genNextpnrModel(fabric)

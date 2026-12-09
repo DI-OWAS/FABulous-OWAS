@@ -451,7 +451,7 @@ def genNextpnrModel(
                         TimingModelTarget.PIPS,
                         TimingModelTarget.BOTH,
                     ):
-                        delay = delay_model.pip_delay(super_tile.name, sink, src)
+                        delay = delay_model.pip_delay(super_tile.name, src, sink)
                     pipStr.append(
                         f"X{ftx}Y{fty},{src},X{ftx}Y{fty},{sink},{delay},{src}.{sink}"
                     )
