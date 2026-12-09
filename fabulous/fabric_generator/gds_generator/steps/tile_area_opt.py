@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 from enum import StrEnum
-from typing import cast
+from typing import Dict, Optional, cast
 
 from librelane.common import GenericImmutableDict
 from librelane.config.variable import Variable
@@ -132,6 +132,14 @@ var = [
         "PDN stripe band, so tile signals keep the spacing to the parent's TopMetal1 rows "
         "although those drift against the bands (parent pitch on the manufacturing grid).",
         default=Decimal(0),
+    ),
+    Variable(
+        "FABULOUS_SIDE_EDGE_OBS_OFFSET",
+        Optional[Dict[str, Decimal]],
+        "Per routing layer, how far (um) the routing obstruction along the west and east "
+        "tile edges moves outward. For rows up to the side edges (zero side margin): half "
+        "the layer's minimum spacing, so cells in the last site keep their pin access.",
+        default=None,
     ),
     Variable(
         "FABULOUS_BASE_OPTIMISATION_ITERATION_START",

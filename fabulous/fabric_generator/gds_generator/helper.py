@@ -168,10 +168,18 @@ def get_routing_obstructions(
         provided_layers.add(met)
 
     zero = Decimal(0)
+    # rows up to the west/east edge: cells abut the neighbour tile like inside a row and
+    # keep their own half spacing to the edge, so the side obstruction moves out by the
+    # given offset per layer (half the min spacing: wires keep half, the neighbour too)
+    side_offset = {
+        k: Decimal(str(v))
+        for k, v in (config.get("FABULOUS_SIDE_EDGE_OBS_OFFSET") or {}).items()
+    }
     # Add thin obstructions at all the edges
     for layer_name, layer_data in layers.items():
         x_pitch = layer_data["X"][1]
         y_pitch = layer_data["Y"][1]
+        so = side_offset.get(layer_name, zero)
 
         # horizontal obstructions
         parsed_obstructions[layer_name].append((zero, -y_pitch / 2, width, zero))
@@ -180,9 +188,11 @@ def get_routing_obstructions(
         )
 
         # vertical obstructions
-        parsed_obstructions[layer_name].append((-x_pitch / 2, zero, zero, height))
         parsed_obstructions[layer_name].append(
-            (width, zero, width + x_pitch / 2, height)
+            (-x_pitch / 2 - so, zero, -so, height)
+        )
+        parsed_obstructions[layer_name].append(
+            (width + so, zero, width + so + x_pitch / 2, height)
         )
 
     # TODO: the layer name and PDN stripe layout are specific to the MLFPGA fabric
