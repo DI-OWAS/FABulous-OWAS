@@ -333,11 +333,13 @@ class FABulousClockBufferRow(OdbpyStep):
 class FABulousClockFirstRouting(OpenROADStep):
     """Route the clock-port nets alone, before global and detailed routing of all nets.
 
-    Fishbone clock: the strip net (UserCLK = UserCLKo feed-through) gets the straight
-    track on the clock pin layer while it is still free; the normal routing then routes
-    the other nets around it and keeps this wiring when it is DRC clean. Uses the
-    routing layer ranges (RT_CLOCK_MIN/MAX_LAYER) and the clock NDR already in the
-    database: insert after FABulous.ClockNDR, before OpenROAD.GlobalRouting.
+    Fishbone clock: a strip net (UserCLK = UserCLKo feed-through, both edge pins on one
+    layer and track) is drawn as one straight wire on the pin layer from pin to pin;
+    only its drops to the sinks are routed, each as a temporary two-pin net ending on
+    the strip track (a routed strip followed the leaf pins to the nearest track and
+    jogged). Other clock-port nets are routed as a whole. The normal routing then routes
+    the other nets around them; the strips stay FIXED. Insert before
+    OpenROAD.GlobalRouting.
     """
 
     id = "FABulous.ClockFirstRouting"
@@ -357,17 +359,17 @@ class FABulousClockFirstRouting(OpenROADStep):
             "FABULOUS_CLOCK_STRIP_FENCE",
             Decimal | None,
             "Fence for this step: the layers between RT_MIN_LAYER and the clock max "
-            "layer are blocked outside columns around the clock pins (pin box "
-            "widened by this margin, um), so the strip cannot dip below its layer "
-            "between close leaf buffers. 0 or None: no fence.",
+            "layer are blocked outside columns around the clock pins, or around each "
+            "strip drop (sinks and landing box), widened by this margin (um), so the "
+            "drops go straight up. 0 or None: no fence.",
             default=Decimal(2),
         ),
         Variable(
             "FABULOUS_CLOCK_STRIP_FIXED",
             bool,
-            "Mark the routed strip nets FIXED after this step, so the main detailed "
-            "routing cannot rip them up in its repair iterations (it did next to a "
-            "TopMetal1 signal, fbt20_s NPU_ACCUM_S).",
+            "Mark the strip nets FIXED in the main detailed routing, so it cannot "
+            "rip them up in its repair iterations (it did next to a TopMetal1 "
+            "signal, fbt20_s NPU_ACCUM_S).",
             default=True,
         ),
     ]
@@ -388,9 +390,10 @@ class FABulousClockStripCheck(OpenROADStep):
     """Check the clock strips after the final routing (fishbone clock).
 
     Every clock-port net whose two outermost pins share a layer and a centre y must run
-    on that layer from pin to pin; lower-layer wiring in series with the strip is
-    reported and, with FABULOUS_CLOCK_STRIP_CHECK_FAIL, fails the step. Insert after the
-    detailed routing.
+    on that layer from pin to pin on one straight line; wiring on that layer off the
+    line (a jog or a stub) and lower-layer wiring in series with the strip are reported
+    and, with FABULOUS_CLOCK_STRIP_CHECK_FAIL, fail the step. Insert after the detailed
+    routing.
     """
 
     id = "FABulous.ClockStripCheck"
