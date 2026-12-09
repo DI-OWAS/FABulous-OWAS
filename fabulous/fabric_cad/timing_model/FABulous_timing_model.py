@@ -327,6 +327,19 @@ class FABulousTileTimingModel:
                     f"Use RC file for {self.unique_tile_name}: {sta_tool.sta_rc_files}"
                 )
 
+        # Optionally load an SDC (port loads, input slopes) for this tile.
+        if (
+            self.tm_config.custom_per_tile_source_files is not None
+            and self.unique_tile_name in self.tm_config.custom_per_tile_source_files
+            and (
+                sdc := self.tm_config.custom_per_tile_source_files[
+                    self.unique_tile_name
+                ].sdc_file
+            )
+        ):
+            sta_tool.sta_sdc_files = sdc
+            logger.info(f"Use SDC file for {self.unique_tile_name}: {sdc}")
+
         # Initialize the physical-level timing model with the gate-level netlist.
         self.hdlnx_tm_phys = HdlnxTimingModel(
             sta_tool, synth_tool, self.tm_config.delay_type_str, self.tm_config.debug

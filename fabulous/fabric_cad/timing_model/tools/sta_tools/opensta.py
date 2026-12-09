@@ -55,6 +55,7 @@ class OpenStaTool(StaTool):
         self.sta_executable: Path | str = sta_executable
         self.spef_files: list[Path] | Path | None = spef_files
         self.debug: bool = debug
+        self.sdc_files: list[Path] | Path | None = None
 
         self.sdf_path: Path | None = None
 
@@ -85,6 +86,12 @@ class OpenStaTool(StaTool):
             elif isinstance(self.spef_files, list):
                 for spef in self.spef_files:
                     sta_tcl_script += f"read_spef {spef}\n"
+        if self.sdc_files is not None:
+            if isinstance(self.sdc_files, Path):
+                sta_tcl_script += f"read_sdc {self.sdc_files}\n"
+            elif isinstance(self.sdc_files, list):
+                for sdc in self.sdc_files:
+                    sta_tcl_script += f"read_sdc {sdc}\n"
         sta_tcl_script += "write_sdf {}\n".format("{sdf_path}")
         sta_tcl_script += "exit\n"
 
@@ -216,6 +223,28 @@ class OpenStaTool(StaTool):
             The list of RC files used for STA analysis.
         """
         self.spef_files = files
+
+    @property
+    def sta_sdc_files(self) -> list[Path] | Path | None:
+        """Return the SDC files read after the RC files.
+
+        Returns
+        -------
+        list[Path] | Path | None
+            The SDC files.
+        """
+        return self.sdc_files
+
+    @sta_sdc_files.setter
+    def sta_sdc_files(self, files: list[Path] | Path | None) -> None:
+        """Set the SDC files read after the RC files.
+
+        Parameters
+        ----------
+        files : list[Path] | Path | None
+            The SDC files.
+        """
+        self.sdc_files = files
 
     def sta_clean_up(self) -> None:
         """Clean up any temporary files generated during STA analysis.
@@ -354,6 +383,14 @@ class OpenStaTool(StaTool):
                 raise FileNotFoundError(f"SPEF file not found: {self.spef_files}")
             if self.spef_files.stat().st_size == 0:
                 raise ValueError(f"SPEF file is empty: {self.spef_files}")
+
+        # OpenSTA reports a missing SDC but still writes the SDF without it.
+        sdc_files = self.sdc_files
+        if isinstance(sdc_files, Path):
+            sdc_files = [sdc_files]
+        for sdc in sdc_files or []:
+            if not sdc.exists():
+                raise FileNotFoundError(f"SDC file not found: {sdc}")
 
         if not isinstance(self.debug, bool):
             raise TypeError("debug must be a boolean.")
