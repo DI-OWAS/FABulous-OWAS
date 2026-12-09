@@ -6,11 +6,12 @@ CORE_AREA or the margin variables. This script destroys the floorplan rows and c
 them again from the given box: as many full rows as fit from the box's lower edge, as many
 sites as fit from its left edge, orientations alternating from R0 like the floorplan.
 The core area is set to the rows' bounding box and written as the design__core__bbox
-metric, which later steps (tile PDN stripe offsets) read.
+metric (OpenROAD metrics JSON), which later steps (tile PDN stripe offsets) read.
 """
 
 import click
 import odb
+import utl
 from librelane.scripts.odbpy.reader import click_odb
 
 
@@ -49,7 +50,8 @@ def main(reader, core_area):  # noqa: ANN001, ANN201
     block.setCoreArea(core)
     um = [f"{v / dbu:.3f}" for v in (core.xMin(), core.yMin(), core.xMax(), core.yMax())]
     print(f"[INFO] core_rows: {len(old)} rows replaced by {n_rows} rows x {n_sites} sites, core {' '.join(um)}")
-    print(f"%OL_METRIC design__core__bbox {' '.join(um)}")
+    # through the -metrics JSON like floorplan.tcl: a %OL_METRIC stdout line cannot carry a value with spaces
+    utl.metric("design__core__bbox", " ".join(um))
 
 
 if __name__ == "__main__":
