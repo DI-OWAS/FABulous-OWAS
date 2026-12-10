@@ -246,3 +246,25 @@ class StaTool(ABC):
             The list of RC files to be used for STA analysis, or
             None to clear the RC files.
         """
+
+    @property
+    @abstractmethod
+    def sta_sdc_files(self) -> list[Path] | Path | None:
+        """Return the SDC files read after the RC files.
+
+        Returns
+        -------
+        list[Path] | Path | None
+            The SDC files, or None if no SDC files are specified.
+        """
+
+    @sta_sdc_files.setter
+    @abstractmethod
+    def sta_sdc_files(self, files: list[Path] | Path | None) -> None:
+        """Set the SDC files read after the RC files.
+
+        Parameters
+        ----------
+        files : list[Path] | Path | None
+            The SDC files, or None to clear them.
+        """

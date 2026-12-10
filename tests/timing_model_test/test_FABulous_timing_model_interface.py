@@ -1,7 +1,7 @@
 """Tests for cached BEL timing dispatch through the fabric-level interface."""
 
 import pytest
-from pytest_mock import MockerFixture
+from pytest_mock import MockerFixture, MockType
 
 from fabulous.fabric_cad.timing_model.FABulous_timing_model_interface import (
     FABulousTimingModelInterface,
@@ -110,3 +110,51 @@ def test_interface_bel_timing_rejects_unknown_tile() -> None:
 
     with pytest.raises(ValueError, match="UNKNOWN"):
         interface.bel_timing("UNKNOWN", _bel())
+
+
+def _supertile_interface(
+    mocker: MockerFixture,
+) -> tuple[FABulousTimingModelInterface, MockType]:
+    """Interface with one tile model that belongs to supertile `ST`."""
+    member = mocker.Mock()
+    member.is_in_which_super_tile = "ST"
+    other = mocker.Mock()
+    other.is_in_which_super_tile = None
+    interface = FABulousTimingModelInterface.__new__(FABulousTimingModelInterface)
+    interface.timing_models = {"OTHER": other, "ST_TOP": member}
+    interface.bel_timing_cache = {}
+    interface.tile_delay_dict = {}
+    return interface, member
+
+
+def test_interface_supertile_bel_uses_member_tile_model(
+    mocker: MockerFixture,
+) -> None:
+    """Supertile BELs are emitted under the supertile name, which has no model."""
+    interface, member = _supertile_interface(mocker)
+    member.bel_timing.return_value = _timing(2.0)
+    bel = _bel()
+
+    assert interface.bel_timing("ST", bel) is member.bel_timing.return_value
+    member.bel_timing.assert_called_once_with(bel)
+
+
+def test_interface_supertile_pip_uses_member_tile_model(
+    mocker: MockerFixture,
+) -> None:
+    """Supertile switch-matrix pips query a member model, src before dst."""
+    interface, member = _supertile_interface(mocker)
+    member.pip_delay.return_value = 0.5
+
+    assert interface.pip_delay("ST", "SRC", "DST") == 0.5
+    member.pip_delay.assert_called_once_with("SRC", "DST")
+
+
+def test_interface_pip_rejects_unknown_tile() -> None:
+    """A name that is neither a tile nor a supertile still fails."""
+    interface = FABulousTimingModelInterface.__new__(FABulousTimingModelInterface)
+    interface.timing_models = {}
+    interface.tile_delay_dict = {}
+
+    with pytest.raises(ValueError, match="UNKNOWN"):
+        interface.pip_delay("UNKNOWN", "A", "B")
