@@ -50,7 +50,7 @@
       flake = false;
     };
     nextpnr-src = {
-      url = "github:YosysHQ/nextpnr";
+      url = "github:YosysHQ/nextpnr/ff473630dce6f4bd4859f1bdff397eec428ab160";
       flake = false;
     };
     fabulator-src = {
