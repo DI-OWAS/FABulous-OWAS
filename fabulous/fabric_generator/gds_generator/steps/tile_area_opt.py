@@ -134,11 +134,19 @@ var = [
         default=Decimal(0),
     ),
     Variable(
+        "FABULOUS_EDGE_OBS_OFFSET",
+        Optional[Dict[str, Decimal]],
+        "Per routing layer, how far (um) the routing obstruction along all four "
+        "tile edges starts outside the die. Default for layers not given: half the "
+        "layer's minimum spacing from the tech LEF (abutted tiles keep one full "
+        "spacing between their wires). 0 puts the obstruction at the edge.",
+        default=None,
+    ),
+    Variable(
         "FABULOUS_SIDE_EDGE_OBS_OFFSET",
         Optional[Dict[str, Decimal]],
-        "Per routing layer, how far (um) the routing obstruction along the west and east "
-        "tile edges moves outward. For rows up to the side edges (zero side margin): half "
-        "the layer's minimum spacing, so cells in the last site keep their pin access.",
+        "Per routing layer, overrides FABULOUS_EDGE_OBS_OFFSET for the west and east "
+        "tile edges only.",
         default=None,
     ),
     Variable(

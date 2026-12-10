@@ -4,16 +4,17 @@ This module exposes utilities used by the GDS generator flows.
 """
 
 import fnmatch
+import re
 from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from librelane.common.misc import slugify
+from librelane.common.misc import Filter, slugify
 from librelane.config.config import Config
 from librelane.flows.flow import Flow, FlowException
 from librelane.flows.sequential import Substitution, SubstitutionsObject
-from librelane.logging.logger import info
+from librelane.logging.logger import info, warn
 from librelane.state.state import State
 from librelane.steps.step import Step
 
@@ -129,6 +130,126 @@ def get_supply_nets(config: Config) -> tuple[list[str], list[str]]:
     )
 
 
+def parse_lef_min_spacing(lef: Path) -> dict[str, Decimal]:
+    """Return the minimum spacing of every routing layer in a (tech) LEF file.
+
+    The minimum spacing of a layer is the smallest plain ``SPACING`` value or the first
+    value of the first ``WIDTH`` row of a ``SPACINGTABLE PARALLELRUNLENGTH`` (the
+    spacing of minimum-width wires with no parallel run). Qualified rules (``RANGE``,
+    ``ENDOFLINE``, ...) and ``LEF58`` properties are not considered.
+
+    Parameters
+    ----------
+    lef : Path
+        Path to the LEF file.
+
+    Returns
+    -------
+    dict[str, Decimal]
+        Minimum spacing (um) per routing layer name.
+    """
+    text = re.sub(r"#[^\n]*", "", lef.read_text())
+    result: dict[str, Decimal] = {}
+    # a layer definition starts with "LAYER name" alone on its line (inside VIA
+    # definitions the statement is "LAYER name ;")
+    for m in re.finditer(
+        r"^\s*LAYER\s+(\S+)\s*$(.*?)^\s*END\s+\1\b", text, re.MULTILINE | re.DOTALL
+    ):
+        name, body = m.group(1), m.group(2)
+        if not re.search(r"^\s*TYPE\s+ROUTING\s*;", body, re.MULTILINE):
+            continue
+        values = [
+            Decimal(v)
+            for v in re.findall(r"^\s*SPACING\s+([\d.]+)\s*;", body, re.MULTILINE)
+        ]
+        table = re.search(
+            r"SPACINGTABLE\s+PARALLELRUNLENGTH(?:\s+[\d.]+)+?\s+WIDTH\s+[\d.]+\s+([\d.]+)",
+            body,
+        )
+        if table:
+            values.append(Decimal(table.group(1)))
+        if values:
+            result[name] = min(values)
+    return result
+
+
+def get_layer_min_spacing(config: Config) -> dict[str, Decimal]:
+    """Return the minimum spacing per routing layer from the tech LEF.
+
+    The tech LEF is the ``TECH_LEFS`` entry matching ``DEFAULT_CORNER``, as LibreLane
+    selects it for its steps.
+
+    Parameters
+    ----------
+    config : Config
+        The configuration object from librelane.
+
+    Returns
+    -------
+    dict[str, Decimal]
+        Minimum spacing (um) per routing layer; empty if no tech LEF matches.
+    """
+    tech_lefs = config.get("TECH_LEFS") or {}
+    corner = config.get("DEFAULT_CORNER")
+    if not tech_lefs or corner is None:
+        return {}
+    lefs = [tech_lefs[k] for k in Filter(tech_lefs).get_matching_wildcards(corner)]
+    if len(lefs) != 1:
+        warn(
+            f"Expected exactly one tech LEF for corner {corner}, got {len(lefs)}: "
+            "tile edge obstructions use no spacing offset."
+        )
+        return {}
+    return parse_lef_min_spacing(Path(lefs[0]))
+
+
+def get_edge_obstruction_offsets(
+    config: Config, layer_names: list[str]
+) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+    """Return how far the tile edge obstructions move outward, per routing layer.
+
+    Tiles abut, so a wire near a tile edge only has to keep half the layer's minimum
+    spacing to the edge: the neighbour tile keeps the other half. The obstruction
+    along each edge therefore starts half the minimum spacing (from the tech LEF)
+    outside the die. ``FABULOUS_EDGE_OBS_OFFSET`` overrides this per layer on all
+    edges, ``FABULOUS_SIDE_EDGE_OBS_OFFSET`` on the west and east edges only.
+
+    Parameters
+    ----------
+    config : Config
+        The configuration object from librelane.
+    layer_names : list[str]
+        The routing layers that get edge obstructions.
+
+    Returns
+    -------
+    tuple[dict[str, Decimal], dict[str, Decimal]]
+        Offsets (um) for the north/south edges and for the west/east edges.
+    """
+    spacing = get_layer_min_spacing(config)
+    missing = [n for n in layer_names if n not in spacing]
+    if missing:
+        warn(
+            f"No minimum spacing in the tech LEF for {missing}: their tile edge "
+            "obstructions start at the edge (full spacing to the edge)."
+        )
+    offsets = {n: spacing.get(n, Decimal(0)) / 2 for n in layer_names}
+    offsets.update(
+        {
+            k: Decimal(str(v))
+            for k, v in (config.get("FABULOUS_EDGE_OBS_OFFSET") or {}).items()
+        }
+    )
+    side_offsets = dict(offsets)
+    side_offsets.update(
+        {
+            k: Decimal(str(v))
+            for k, v in (config.get("FABULOUS_SIDE_EDGE_OBS_OFFSET") or {}).items()
+        }
+    )
+    return offsets, side_offsets
+
+
 def get_routing_obstructions(
     config: Config,
 ) -> list[tuple[str, Decimal, Decimal, Decimal, Decimal]]:
@@ -168,29 +289,23 @@ def get_routing_obstructions(
         provided_layers.add(met)
 
     zero = Decimal(0)
-    # rows up to the west/east edge: cells abut the neighbour tile like inside a row and
-    # keep their own half spacing to the edge, so the side obstruction moves out by the
-    # given offset per layer (half the min spacing: wires keep half, the neighbour too)
-    side_offset = {
-        k: Decimal(str(v))
-        for k, v in (config.get("FABULOUS_SIDE_EDGE_OBS_OFFSET") or {}).items()
-    }
-    # Add thin obstructions at all the edges
+    # thin obstructions just outside all edges, half the min spacing away: tiles abut,
+    # so a wire keeps half the spacing to its edge and the neighbour the other half
+    edge_offset, side_offset = get_edge_obstruction_offsets(config, list(layers))
     for layer_name, layer_data in layers.items():
         x_pitch = layer_data["X"][1]
         y_pitch = layer_data["Y"][1]
-        so = side_offset.get(layer_name, zero)
+        eo = edge_offset[layer_name]
+        so = side_offset[layer_name]
 
         # horizontal obstructions
-        parsed_obstructions[layer_name].append((zero, -y_pitch / 2, width, zero))
+        parsed_obstructions[layer_name].append((zero, -y_pitch / 2 - eo, width, -eo))
         parsed_obstructions[layer_name].append(
-            (zero, height, width, height + y_pitch / 2)
+            (zero, height + eo, width, height + eo + y_pitch / 2)
         )
 
         # vertical obstructions
-        parsed_obstructions[layer_name].append(
-            (-x_pitch / 2 - so, zero, -so, height)
-        )
+        parsed_obstructions[layer_name].append((-x_pitch / 2 - so, zero, -so, height))
         parsed_obstructions[layer_name].append(
             (width + so, zero, width + so + x_pitch / 2, height)
         )
@@ -205,7 +320,12 @@ def get_routing_obstructions(
         stripe_start = config["PDN_HOFFSET"]
         while stripe_start < height:
             parsed_obstructions["TopMetal1"].append(
-                (0, stripe_start - margin, width, stripe_start + obstruction_width + margin)
+                (
+                    0,
+                    stripe_start - margin,
+                    width,
+                    stripe_start + obstruction_width + margin,
+                )
             )
             stripe_start += config["PDN_HPITCH"]
 
