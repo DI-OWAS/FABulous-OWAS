@@ -123,6 +123,67 @@ proc clock_strip_draw {block net {x1 ""}} {
         x [expr {double([lindex $w 1]) / $dbu}]-[expr {double($x1) / $dbu}]"
 }
 
+# Keep-out beside the strip of NET: the KEEPOUT tracks of the strip layer above and below it, die
+# wide and clipped to the die, as {layer x0 y0 x1 y1} (dbu). With the track pitch at width plus
+# spacing, signals on the next track run at minimum spacing along the whole strip and couple onto
+# the clock; a wire on the first free track keeps the minimum spacing to the keep-out.
+proc clock_strip_keepout_rects {block net keepout} {
+    lassign [clock_strip_ends $net] w e
+    set layer [lindex $w 0]
+    set pitch ""
+    foreach grid [$block getTrackGrids] {
+        if { [[$grid getTechLayer] getName] == [$layer getName] } {
+            set ys [$grid getGridY]
+            set pitch [expr {[lindex $ys 1] - [lindex $ys 0]}]
+        }
+    }
+    if { $pitch == "" } {
+        puts "\[ERROR\] clock strip [$net getName]: no track grid on [$layer getName]"
+        exit 1
+    }
+    set y0 [lindex $w 2]
+    set y1 [lindex $w 4]
+    set die [$block getDieArea]
+    set rects {}
+    foreach {lo hi} [list [expr {$y0 + $pitch}] [expr {$y1 + $keepout * $pitch}] \
+                         [expr {$y0 - $keepout * $pitch}] [expr {$y1 - $pitch}]] {
+        set lo [expr {max($lo, [$die yMin])}]
+        set hi [expr {min($hi, [$die yMax])}]
+        if { $hi > $lo } { lappend rects [list $layer [$die xMin] $lo [$die xMax] $hi] }
+    }
+    return $rects
+}
+
+# Create the keep-out obstructions of NET (clock_strip_keepout_rects)
+proc clock_strip_keepout_add {block net keepout} {
+    set dbu [$block getDbUnitsPerMicron]
+    foreach r [clock_strip_keepout_rects $block $net $keepout] {
+        lassign $r layer x0 y0 x1 y1
+        odb::dbObstruction_create $block $layer $x0 $y0 $x1 $y1
+        puts "\[INFO\] clock strip [$net getName]: keep-out on [$layer getName] y\
+            [expr {double($y0) / $dbu}]-[expr {double($y1) / $dbu}]"
+    }
+}
+
+# Destroy the keep-out obstructions of NET; one that is missing is an error
+proc clock_strip_keepout_remove {block net keepout} {
+    foreach r [clock_strip_keepout_rects $block $net $keepout] {
+        lassign $r layer x0 y0 x1 y1
+        set found ""
+        foreach obs [$block getObstructions] {
+            set b [$obs getBBox]
+            if { [[$b getTechLayer] getName] == [$layer getName] && [$b xMin] == $x0 && [$b yMin] == $y0
+                 && [$b xMax] == $x1 && [$b yMax] == $y1 } { set found $obs }
+        }
+        if { $found == "" } {
+            puts "\[ERROR\] clock strip [$net getName]: keep-out obstruction on [$layer getName] at\
+                [list $x0 $y0 $x1 $y1] (dbu) not found"
+            exit 1
+        }
+        odb::dbObstruction_destroy $found
+    }
+}
+
 # Split the sinks of the strip nets NETS (ITerms, and pins off the strip line) onto temporary nets
 # for the drop routing: sinks whose boxes (HALF dbu each side of the sink's x centre, on the strip
 # track, kept clear of the edge pins and the east die edge) would come closer than the layer
