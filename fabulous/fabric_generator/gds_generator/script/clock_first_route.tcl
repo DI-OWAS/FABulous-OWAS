@@ -121,6 +121,10 @@ if { [llength $strips] } {
             if { [[lindex $d 0] getName] == $name } { set x1 [expr {$x1 == "" ? [lindex $d 4] : max($x1, [lindex $d 4])}] }
         }
         clock_strip_draw $block [$block findNet $name] $x1
+        # kept through the main global and detailed routing, removed by FABulous.ClockStripCheck
+        if { $::env(FABULOUS_CLOCK_STRIP_KEEPOUT) > 0 } {
+            clock_strip_keepout_add $block [$block findNet $name] $::env(FABULOUS_CLOCK_STRIP_KEEPOUT)
+        }
     }
     if { $open } {
         puts "\[ERROR\] clock-first routing: $open drop(s) not routed"

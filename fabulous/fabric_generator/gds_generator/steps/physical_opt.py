@@ -329,6 +329,18 @@ class FABulousClockBufferRow(OdbpyStep):
         return super().get_command() + args
 
 
+_CLOCK_STRIP_KEEPOUT = Variable(
+    "FABULOUS_CLOCK_STRIP_KEEPOUT",
+    int,
+    "Routing tracks of the strip layer kept free above and below each clock "
+    "strip, die wide, from FABulous.ClockFirstRouting to FABulous.ClockStripCheck. "
+    "With a track pitch of width plus spacing (sg13cmos5l TopMetal1 3.28) signals "
+    "otherwise run at minimum spacing along the strip and couple onto the clock. "
+    "0: no keep-out.",
+    default=0,
+)
+
+
 @Step.factory.register()
 class FABulousClockFirstRouting(OpenROADStep):
     """Route the clock-port nets alone, before global and detailed routing of all nets.
@@ -372,6 +384,7 @@ class FABulousClockFirstRouting(OpenROADStep):
             "signal, fbt20_s NPU_ACCUM_S).",
             default=True,
         ),
+        _CLOCK_STRIP_KEEPOUT,
     ]
 
     def get_script_path(self) -> str:
@@ -414,6 +427,7 @@ class FABulousClockStripCheck(OpenROADStep):
             "via stacks) cost 57.6 ohm (fb_fish20 NPU_CTRL_CFG).",
             default=Decimal(0),
         ),
+        _CLOCK_STRIP_KEEPOUT,
     ]
 
     def get_script_path(self) -> str:
