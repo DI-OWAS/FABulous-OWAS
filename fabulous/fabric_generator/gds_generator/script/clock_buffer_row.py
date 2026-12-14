@@ -29,6 +29,9 @@ backend-inserted leaves, whose groups all have their sink centroid in one column
 instead (row of that pin's centre, against the pin's die edge). Used for the fishbone
 row drivers in the west IO supertiles (one buffer per row, each at its own UserCLKo
 pin).
+
+--row-search N: if the target row has no free position, try the N rows nearest to
+the target y (N_term_IO_W: its pin row is full of port antenna diodes).
 """
 
 import fnmatch
@@ -94,6 +97,12 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
     help="Keep the instances moved under one strip in distinct x ranges.",
 )
 @click.option(
+    "--row-search",
+    type=int,
+    default=0,
+    help="Rows nearest to the target y to try when the target row is full.",
+)
+@click.option(
     "--gap-sites",
     type=int,
     default=4,
@@ -112,6 +121,7 @@ def main(
     at_sink_centroid: bool,
     row_offsets: str,
     distinct_columns: bool,
+    row_search: int,
     gap_sites: int,
 ) -> None:  # noqa: C901
     """Move the clock buffers into the cell row under the clock pin track."""
@@ -210,45 +220,54 @@ def main(
                 n = n_on_strip.get(strip, 0)
                 n_on_strip[strip] = n + 1
                 y_strip += offsets[n % len(offsets)] * rows[0].getBBox().dy()
-        row = _row_at(rows, pin_c[1] if pin_c else y_strip)
-        rb = row.getBBox()
-        site_w = row.getSite().getWidth()
-        x0 = rb.xMin()
-        w = inst.getMaster().getWidth()
-        if pin_c:
-            # against the pin's die edge: east-edge pin -> right-aligned, west-edge pin
-            # -> left-aligned
-            east = pin_c[0] >= (die.xMin() + die.xMax()) // 2
-            x_ref = rb.xMax() - w if east else x0
-        else:
-            x_ref = x_sink
-        x_want = x0 + round((x_ref - x0) / site_w) * site_w
-        span = (rb.xMax() - x0) // site_w + 1
-        obstacles = [
-            (a, b)
-            for a, b, y0, y1 in fixed + moved
-            if y0 < rb.yMax() and y1 > rb.yMin()
-        ]
-        if distinct_columns and strip is not None:
-            obstacles += columns.get(strip, [])
+        y_target = pin_c[1] if pin_c else y_strip
+        first = _row_at(rows, y_target)
 
-        def free(x, obstacles=obstacles, w=w, x0=x0, rb=rb):  # noqa: ANN001, ANN202
-            if x < x0 or x + w > rb.xMax():
-                return False
-            return all(x + w <= a or x >= b for a, b in obstacles)
+        def _dist(r: object, y_target: int = y_target) -> int:
+            return abs((r.getBBox().yMin() + r.getBBox().yMax()) // 2 - y_target)
 
+        others = sorted((r for r in rows if r != first), key=_dist)
         x_new = None
-        for k in range(span):
-            for x in (x_want + k * site_w, x_want - k * site_w):
-                if free(x):
-                    x_new = x
+        for row in [first, *others[:row_search]]:
+            rb = row.getBBox()
+            site_w = row.getSite().getWidth()
+            x0 = rb.xMin()
+            w = inst.getMaster().getWidth()
+            if pin_c:
+                # against the pin's die edge: east-edge pin -> right-aligned, west-edge
+                # pin -> left-aligned
+                east = pin_c[0] >= (die.xMin() + die.xMax()) // 2
+                x_ref = rb.xMax() - w if east else x0
+            else:
+                x_ref = x_sink
+            x_want = x0 + round((x_ref - x0) / site_w) * site_w
+            span = (rb.xMax() - x0) // site_w + 1
+            obstacles = [
+                (a, b)
+                for a, b, y0, y1 in fixed + moved
+                if y0 < rb.yMax() and y1 > rb.yMin()
+            ]
+            if distinct_columns and strip is not None:
+                obstacles += columns.get(strip, [])
+
+            def free(x, obstacles=obstacles, w=w, x0=x0, rb=rb):  # noqa: ANN001, ANN202
+                if x < x0 or x + w > rb.xMax():
+                    return False
+                return all(x + w <= a or x >= b for a, b in obstacles)
+
+            for k in range(span):
+                for x in (x_want + k * site_w, x_want - k * site_w):
+                    if free(x):
+                        x_new = x
+                        break
+                if x_new is not None:
                     break
             if x_new is not None:
                 break
         if x_new is None:
             raise SystemExit(
                 f"clock_buffer_row: no free position for {inst.getName()} in row "
-                f"{row.getName()}"
+                f"{first.getName()} or the {row_search} rows nearest to it"
             )
         old = inst.getLocation()
         inst.setOrient(row.getOrient())
