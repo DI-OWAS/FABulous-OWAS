@@ -245,6 +245,61 @@ class FABulousClockPinLayer(OdbpyStep):
 
 
 @Step.factory.register()
+class FABulousClockLeafInsert(OdbpyStep):
+    """Insert the clock leaf buffers on the clock port nets (after global placement).
+
+    The register BELs clock their flip-flops from UserCLK directly; this step groups
+    the sinks of each clock port net by x position and drives each group through its
+    own leaf buffer (`clk_leaf_buf_<n>`), so the leaves need no instances in the RTL.
+    Insert before FABulous.ClockBufferRow, which moves the leaves under the strip.
+    """
+
+    id = "FABulous.ClockLeafInsert"
+    name = "Clock Leaf Insert"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_CLOCK_LEAF_CELL",
+            str | None,
+            "Standard cell of the leaf buffers (one signal input, one output). "
+            "Required when the step runs.",
+            default=None,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_LEAF_MAX_FANOUT",
+            int,
+            "Most sink pins per leaf buffer.",
+            default=8,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_LEAF_KEEP_PATTERNS",
+            list[str],
+            "Instance name globs whose pins stay on the clock port net (the pass "
+            "buffer that drives the clock output port).",
+            default=["*clk_pass_buf*"],
+        ),
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the clock leaf insert script."""
+        return _script("clock_leaf_insert.py")
+
+    def get_command(self) -> list[str]:
+        """Pass the clock ports, leaf cell, fanout limit and kept instances."""
+        cell = self.config["FABULOUS_CLOCK_LEAF_CELL"]
+        if cell is None:
+            raise ValueError(f"{self.id}: FABULOUS_CLOCK_LEAF_CELL is not set")
+        args = []
+        for port in _clock_ports(self.config):
+            args += ["--clock-port", port]
+        args += ["--cell", cell]
+        args += ["--max-fanout", str(self.config["FABULOUS_CLOCK_LEAF_MAX_FANOUT"])]
+        for pattern in self.config["FABULOUS_CLOCK_LEAF_KEEP_PATTERNS"]:
+            args += ["--keep", pattern]
+        return super().get_command() + args
+
+
+@Step.factory.register()
 class FABulousClockBufferRow(OdbpyStep):
     """Move the clock buffers under the clock pin track after global placement.
 
