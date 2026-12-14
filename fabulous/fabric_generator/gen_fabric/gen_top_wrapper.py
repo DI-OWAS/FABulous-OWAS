@@ -19,7 +19,11 @@ from fabulous.fabric_generator.code_generator.code_generator_Verilog import (
 from fabulous.fabric_generator.code_generator.code_generator_VHDL import (
     VHDLCodeGenerator,
 )
-from fabulous.fabric_generator.gen_fabric.gen_fabric import iter_super_tile_anchors
+from fabulous.fabric_generator.gen_fabric.gen_fabric import (
+    iter_super_tile_anchors,
+    user_clk_chain_heads,
+    user_clk_head_net,
+)
 
 
 def generateTopWrapper(writer: CodeGenerator, fabric: Fabric) -> None:
@@ -319,8 +323,13 @@ def generateTopWrapper(writer: CodeGenerator, fabric: Fabric) -> None:
             portList.append(sig)
             signal.append(f"{name}[{i}]")
 
-    portList.append("UserCLK")
-    signal.append("CLK")
+    if fabric.user_clk_port_per_chain:
+        for x, y in user_clk_chain_heads(fabric):
+            portList.append(user_clk_head_net(fabric, x, y))
+            signal.append("CLK")
+    else:
+        portList.append("UserCLK")
+        signal.append("CLK")
 
     portList.append("FrameData")
     signal.append("FrameData")
