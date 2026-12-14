@@ -334,6 +334,14 @@ class FABulousClockBufferRow(OdbpyStep):
             default=[0],
         ),
         Variable(
+            "FABULOUS_CLOCK_BUFFER_DISTINCT_COLUMNS",
+            bool,
+            "Keep the buffers moved under one strip in distinct x ranges, also across "
+            "rows: a buffer stacked under another needs its drop through the other "
+            "one's pin column, which the detailed router can leave open.",
+            default=False,
+        ),
+        Variable(
             "FABULOUS_CLOCK_BUFFER_GAP_SITES",
             int,
             "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN: free sites between the moved buffer and "
@@ -357,6 +365,8 @@ class FABulousClockBufferRow(OdbpyStep):
         if self.config["FABULOUS_CLOCK_BUFFER_AT_SINK_CENTROID"]:
             args += ["--at-sink-centroid"]
         args += ["--row-offsets=" + ",".join(str(o) for o in self.config["FABULOUS_CLOCK_BUFFER_ROW_OFFSETS"])]
+        if self.config["FABULOUS_CLOCK_BUFFER_DISTINCT_COLUMNS"]:
+            args += ["--distinct-columns"]
         if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
             args += ["--at-output-pin", "--gap-sites", str(self.config["FABULOUS_CLOCK_BUFFER_GAP_SITES"])]
         return super().get_command() + args

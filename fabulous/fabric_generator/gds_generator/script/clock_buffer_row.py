@@ -18,6 +18,11 @@ centred at x 165). Instances without driven pins (diodes) keep their x. Sinks ar
 x order), so buffers that switch together do not share one pair of supply rails. Use even offsets:
 neighbouring rows share a rail. Diodes stay in the strip row.
 
+--distinct-columns: no two instances moved under one strip share an x range, also in
+different rows: a buffer stacked under another in the same column needs its drop through
+the other one's pin column, and the detailed router left such drops open (NPU_SLICE with
+backend-inserted leaves, whose groups all have their sink centroid in one column).
+
 --at-output-pin: each instance goes next to the tile pin that its output net drives
 instead (row of that pin's centre, against the pin's die edge). Used for the fishbone row
 drivers in the west IO supertiles (one buffer per row, each at its own UserCLKo pin).
@@ -53,12 +58,14 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
               help="x from the centroid of the driven pins instead of the instance's own x.")
 @click.option("--row-offsets", default="0",
               help="Comma-separated row offsets from the strip row, used in turn for the buffers.")
+@click.option("--distinct-columns", is_flag=True, default=False,
+              help="Keep the instances moved under one strip in distinct x ranges.")
 @click.option("--gap-sites", type=int, default=4,
               help="Free sites between a moved buffer and its moved diodes (FIRM cells: DPL cannot "
                    "shift them to make room for DPL_CELL_PADDING; use 2 x padding).")
 @click.command()
 @click_odb
-def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_offsets, gap_sites):  # noqa: ANN001, ANN201,C901
+def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_offsets, distinct_columns, gap_sites):  # noqa: ANN001, ANN201,C901
     block = reader.block
     dbu = block.getDbUnitsPerMicron()
     rows = list(block.getRows())
@@ -130,6 +137,7 @@ def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_off
 
     offsets = [int(o) for o in row_offsets.split(",")]
     n_on_strip = {}  # strip -> buffers placed so far
+    columns = {}  # strip -> x ranges of the instances moved under it
     for inst, pin_c, pin_name in plan:
         strip = None
         x_sink = None if pin_c else pin_name
@@ -155,6 +163,8 @@ def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_off
         x_want = x0 + round((x_ref - x0) / site_w) * site_w
         span = (rb.xMax() - x0) // site_w + 1
         obstacles = [(a, b) for a, b, y0, y1 in fixed + moved if y0 < rb.yMax() and y1 > rb.yMin()]
+        if distinct_columns and strip is not None:
+            obstacles += columns.get(strip, [])
 
         def free(x, obstacles=obstacles, w=w, x0=x0, rb=rb):  # noqa: ANN001, ANN202
             if x < x0 or x + w > rb.xMax():
@@ -176,6 +186,8 @@ def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_off
         inst.setLocation(x_new, rb.yMin())
         inst.setPlacementStatus("FIRM")
         moved.append((x_new, x_new + w, rb.yMin(), rb.yMax()))
+        if strip is not None:
+            columns.setdefault(strip, []).append((x_new, x_new + w))
         to = f" at pin {pin_name}" if pin_name else f" under {strip}"
         print(f"[INFO] clock_buffer_row: {inst.getName()} ({old[0] / dbu:.2f}, {old[1] / dbu:.2f}) -> "
               f"({x_new / dbu:.2f}, {rb.yMin() / dbu:.2f}){to} FIRM")
