@@ -1,8 +1,9 @@
 """OpenDB script: insert clock leaf buffers on the clock port nets after placement.
 
 The register BELs clock their flip-flops from the clock port net directly. This script
-splits the sinks of each clock port net into groups of at most --max-fanout pins, in x
-order of their global placement, and drives each group through its own leaf buffer
+splits the sinks of each clock port net into groups of at most --max-fanout pins, in
+order along the longer side of their bounding box after global placement (x in a wide
+row of flip-flops, y in a column), and drives each group through its own leaf buffer
 (instance clk_leaf_buf_<n>, net clk_leaf_<n>), placed at the centroid of its sinks.
 FABulous.ClockBufferRow then moves the leaves under the clock strip.
 
@@ -155,7 +156,10 @@ def main(reader, clock_ports, cell, max_fanout, keep_patterns):  # noqa: ANN001,
             )
             continue
 
-        sinks.sort(key=lambda it: _centre(it.getInst()))
+        # x order splits a column of flip-flops into groups spanning its whole height
+        xs, ys = zip(*(_centre(it.getInst()) for it in sinks), strict=True)
+        along_y = max(ys) - min(ys) > max(xs) - min(xs)
+        sinks.sort(key=lambda it: _centre(it.getInst())[:: -1 if along_y else 1])
         n_groups = math.ceil(len(sinks) / max_fanout)
         base, extra = divmod(len(sinks), n_groups)
         start = 0
