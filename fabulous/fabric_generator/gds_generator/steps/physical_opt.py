@@ -249,8 +249,10 @@ class FABulousClockLeafInsert(OdbpyStep):
     config_vars = [
         Variable(
             "FABULOUS_CLOCK_LEAF_CELL",
-            str,
-            "Standard cell of the leaf buffers (one signal input, one output).",
+            str | None,
+            "Standard cell of the leaf buffers (one signal input, one output). "
+            "Required when the step runs.",
+            default=None,
         ),
         Variable(
             "FABULOUS_CLOCK_LEAF_MAX_FANOUT",
@@ -273,10 +275,13 @@ class FABulousClockLeafInsert(OdbpyStep):
 
     def get_command(self) -> list[str]:
         """Pass the clock ports, leaf cell, fanout limit and kept instances."""
+        cell = self.config["FABULOUS_CLOCK_LEAF_CELL"]
+        if cell is None:
+            raise ValueError(f"{self.id}: FABULOUS_CLOCK_LEAF_CELL is not set")
         args = []
         for port in _clock_ports(self.config):
             args += ["--clock-port", port]
-        args += ["--cell", self.config["FABULOUS_CLOCK_LEAF_CELL"]]
+        args += ["--cell", cell]
         args += ["--max-fanout", str(self.config["FABULOUS_CLOCK_LEAF_MAX_FANOUT"])]
         for pattern in self.config["FABULOUS_CLOCK_LEAF_KEEP_PATTERNS"]:
             args += ["--keep", pattern]
