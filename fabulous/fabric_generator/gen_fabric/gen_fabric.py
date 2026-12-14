@@ -71,6 +71,54 @@ def iter_super_tile_anchors(
             break
 
 
+def user_clk_chain_heads(fabric: Fabric) -> list[tuple[int, int]]:
+    """Return the `(x, y)` of every tile that starts a UserCLK chain.
+
+    A chain head has no tile on its clock entry side (`fabric.userCLKSide`), so its
+    UserCLK comes from a fabric port rather than a neighbour's UserCLKo.
+
+    Parameters
+    ----------
+    fabric : Fabric
+        The fabric whose grid is scanned.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        Chain head coordinates in row-major order.
+    """
+    dx, dy = USER_CLK_PREDECESSOR[fabric.userCLKSide]
+    heads = []
+    for y, row in enumerate(fabric.tile):
+        for x, tile in enumerate(row):
+            if tile is not None and grid_at(fabric.tile, x + dx, y + dy) is None:
+                heads.append((x, y))
+    return heads
+
+
+def user_clk_head_net(fabric: Fabric, x: int, y: int) -> str:
+    """Return the fabric net that drives the UserCLK of chain head `(x, y)`.
+
+    Parameters
+    ----------
+    fabric : Fabric
+        The fabric the chain head belongs to.
+    x : int
+        Column of the chain head.
+    y : int
+        Row of the chain head.
+
+    Returns
+    -------
+    str
+        `Tile_X{x}Y{y}_UserCLK` with `fabric.user_clk_port_per_chain`, else the
+        shared `UserCLK` port.
+    """
+    if fabric.user_clk_port_per_chain:
+        return f"Tile_X{x}Y{y}_UserCLK"
+    return "UserCLK"
+
+
 def generateFabric(writer: CodeGenerator, fabric: Fabric) -> None:
     """Generate the fabric.
 
@@ -136,7 +184,13 @@ def generateFabric(writer: CodeGenerator, fabric: Fabric) -> None:
         writer.addComment("CONFIG_PORT", onNewLine=False)
 
     if not fabric.disableUserCLK:
-        writer.addPortScalar("UserCLK", IO.INPUT, indentLevel=2)
+        if fabric.user_clk_port_per_chain:
+            for x, y in user_clk_chain_heads(fabric):
+                writer.addPortScalar(
+                    user_clk_head_net(fabric, x, y), IO.INPUT, indentLevel=2
+                )
+        else:
+            writer.addPortScalar("UserCLK", IO.INPUT, indentLevel=2)
 
     writer.addPortEnd()
     writer.addHeaderEnd(fabricName)
@@ -397,7 +451,7 @@ def generateFabric(writer: CodeGenerator, fabric: Fabric) -> None:
                     if grid_at(fabric.tile, px, py) is not None:
                         portsPairs.append(("UserCLK", f"Tile_X{px}Y{py}_UserCLKo"))
                     else:
-                        portsPairs.append(("UserCLK", "UserCLK"))
+                        portsPairs.append(("UserCLK", user_clk_head_net(fabric, x, y)))
 
                     # for userCLKo
                     portsPairs.append(("UserCLKo", f"Tile_X{x}Y{y}_UserCLKo"))
@@ -410,7 +464,12 @@ def generateFabric(writer: CodeGenerator, fabric: Fabric) -> None:
                         px = x + i + dx
                         py = y + j + dy
                         if grid_at(fabric.tile, px, py) is None:
-                            portsPairs.append((f"{pre}UserCLK", "UserCLK"))
+                            portsPairs.append(
+                                (
+                                    f"{pre}UserCLK",
+                                    user_clk_head_net(fabric, x + i, y + j),
+                                )
+                            )
 
                         elif (px, py) not in superTileLoc:
                             portsPairs.append(

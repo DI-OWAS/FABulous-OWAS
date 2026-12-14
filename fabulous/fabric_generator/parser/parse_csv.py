@@ -970,6 +970,7 @@ def parseFabricCSV(fileName: str) -> Fabric:
     superTileEnable = True
     disableUserCLK = False
     userCLKSide = Side.SOUTH
+    user_clk_port_per_chain = False
     multiClkDomains = False
     includeBorderRows = False
 
@@ -1052,6 +1053,13 @@ def parseFabricCSV(fileName: str) -> Fabric:
                     f"Valid options are {', '.join(USER_CLK_DIRECTIONS)}."
                 )
             userCLKSide = USER_CLK_DIRECTIONS[i[1]]
+        elif i[0].startswith("UserCLKPortPerChain"):
+            if i[1] not in ("TRUE", "FALSE"):
+                raise InvalidFabricParameter(
+                    f"Invalid UserCLKPortPerChain {i[1]} in parameters. "
+                    "Valid options are TRUE and FALSE."
+                )
+            user_clk_port_per_chain = i[1] == "TRUE"
         elif i[0].startswith("MultiClkDomains"):
             multiClkDomains = i[1] == "TRUE"
         elif i[0].startswith("IncludeBorderRows"):
@@ -1130,6 +1138,7 @@ def parseFabricCSV(fileName: str) -> Fabric:
         superTileEnable=superTileEnable,
         disableUserCLK=disableUserCLK,
         userCLKSide=userCLKSide,
+        user_clk_port_per_chain=user_clk_port_per_chain,
         multiClkDomains=multiClkDomains,
         includeBorderRows=includeBorderRows,
         tileDic=tileDic,

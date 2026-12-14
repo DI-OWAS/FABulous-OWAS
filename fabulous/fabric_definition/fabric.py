@@ -72,6 +72,10 @@ class Fabric:
     userCLKSide : Side
         Side on which UserCLK enters each tile; UserCLKo leaves on the opposite
         side and feeds the next tile in that direction. Default SOUTH (S->N ladder).
+    user_clk_port_per_chain : bool
+        Whether every UserCLK chain head (a tile without a predecessor on its clock
+        entry side) gets its own fabric port `Tile_X{x}Y{y}_UserCLK` instead of all
+        heads sharing the single `UserCLK` port. Default False.
     multiClkDomains : bool
         Whether the fabric uses multiple clock domains. When True, CLK features
         are kept in the bitstream instead of being filtered out.
@@ -120,6 +124,7 @@ class Fabric:
     superTileEnable: bool = True
     disableUserCLK: bool = False
     userCLKSide: Side = Side.SOUTH
+    user_clk_port_per_chain: bool = False
     multiClkDomains: bool = False
     includeBorderRows: bool = False
     syncHeaderHex: str = "00AAFF01000000010000000000000000FAB0FAB1"
@@ -498,6 +503,7 @@ class Fabric:
         fabric += f"superTileEnable: {self.superTileEnable}\n"
         fabric += f"disableUserCLK: {self.disableUserCLK}\n"
         fabric += f"userCLKSide: {self.userCLKSide}\n"
+        fabric += f"user_clk_port_per_chain: {self.user_clk_port_per_chain}\n"
         fabric += f"multiClkDomains: {self.multiClkDomains}\n"
         fabric += f"includeBorderRows: {self.includeBorderRows}\n"
         fabric += f"tileDic: {list(self.tileDic.keys())}\n"

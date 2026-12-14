@@ -22,6 +22,7 @@ from fabulous.fabric_generator.code_generator.code_generator import CodeGenerato
 from fabulous.fabric_generator.gen_fabric.gen_fabric import (
     generateFabric,
     iter_super_tile_anchors,
+    user_clk_chain_heads,
 )
 from fabulous.fabric_generator.gen_fabric.gen_tile import generateSuperTile
 from tests.conftest import make_empty_tile, make_muladd_bel, sjump_port
@@ -296,3 +297,74 @@ def test_emulate_bitstream_supertile_in_border_rows(
         if f".Tile_X0Y{y % 2}_Emulate_Bitstream(`Tile_X0Y{y}_Emulate_Bitstream)" in rtl
     ]
     assert present == emulated_rows
+
+
+@pytest.mark.parametrize("side", sorted(USER_CLK_PREDECESSOR))
+def test_user_clk_port_per_chain(
+    side: Side,
+    mk_tile: Callable[[str], Tile],
+    code_generator_factory: Callable[[str, str], CodeGenerator],
+) -> None:
+    """With `user_clk_port_per_chain` every chain head gets its own fabric port.
+
+    On a 3x3 grid the three tiles on the entry edge are the chain heads; each is
+    fed by `Tile_X{x}Y{y}_UserCLK` and the shared `UserCLK` port is gone. The
+    chaining between tiles is unchanged.
+    """
+    tile = mk_tile("T")
+    fabric = Fabric(
+        fabric_dir=tile.tileDir,
+        tile=[[tile] * 3 for _ in range(3)],
+        numberOfRows=3,
+        numberOfColumns=3,
+        userCLKSide=side,
+        user_clk_port_per_chain=True,
+    )
+    writer = code_generator_factory(".v", "eFPGA")
+    generateFabric(writer, fabric)
+    rtl = writer.outFileName.read_text()
+
+    dx, dy = USER_CLK_PREDECESSOR[side]
+    heads = user_clk_chain_heads(fabric)
+    assert len(heads) == 3
+    assert all(not (0 <= x + dx < 3 and 0 <= y + dy < 3) for x, y in heads)
+    for x, y in heads:
+        assert re.search(rf"input\s+Tile_X{x}Y{y}_UserCLK\b", rtl)
+        inst = rtl[rtl.index(f"Tile_X{x}Y{y}_T") :]
+        assert f".UserCLK(Tile_X{x}Y{y}_UserCLK)" in inst[: inst.index(".UserCLKo(")]
+    assert not re.search(r"input\s+UserCLK\b", rtl)
+    assert ".UserCLK(UserCLK)" not in rtl
+    centre = rtl[rtl.index("Tile_X1Y1_T") :]
+    assert f".UserCLK(Tile_X{1 + dx}Y{1 + dy}_UserCLKo)" in centre
+
+
+def test_user_clk_port_per_chain_supertile(
+    tmp_path: Path,
+    code_generator_factory: Callable[[str, str], CodeGenerator],
+) -> None:
+    """Chain heads inside a supertile get their own port, named by fabric position.
+
+    The DSP supertile spans rows 0 and 1 of the only column; with a west entry
+    side both child tiles are chain heads.
+    """
+    supertile = _supertile(tmp_path)
+    top, bot = supertile.tiles
+    top.partOfSuperTile = True
+    bot.partOfSuperTile = True
+    fabric = Fabric(
+        fabric_dir=tmp_path,
+        tile=[[top], [bot]],
+        numberOfRows=2,
+        numberOfColumns=1,
+        superTileDic={"DSP": supertile},
+        userCLKSide=Side.WEST,
+        user_clk_port_per_chain=True,
+    )
+    writer = code_generator_factory(".v", "eFPGA")
+    generateFabric(writer, fabric)
+    rtl = writer.outFileName.read_text()
+
+    assert user_clk_chain_heads(fabric) == [(0, 0), (0, 1)]
+    assert ".Tile_X0Y0_UserCLK(Tile_X0Y0_UserCLK)" in rtl
+    assert ".Tile_X0Y1_UserCLK(Tile_X0Y1_UserCLK)" in rtl
+    assert ".Tile_X0Y0_UserCLK(UserCLK)" not in rtl
