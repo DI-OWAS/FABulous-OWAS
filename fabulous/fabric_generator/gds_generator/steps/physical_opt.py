@@ -342,6 +342,13 @@ class FABulousClockBufferRow(OdbpyStep):
             default=False,
         ),
         Variable(
+            "FABULOUS_CLOCK_BUFFER_ROW_SEARCH",
+            int,
+            "Rows nearest to the target y to try when the target row has no free "
+            "position for a clock buffer (0: the target row only).",
+            default=0,
+        ),
+        Variable(
             "FABULOUS_CLOCK_BUFFER_GAP_SITES",
             int,
             "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN: free sites between the moved buffer and "
@@ -367,6 +374,7 @@ class FABulousClockBufferRow(OdbpyStep):
         args += ["--row-offsets=" + ",".join(str(o) for o in self.config["FABULOUS_CLOCK_BUFFER_ROW_OFFSETS"])]
         if self.config["FABULOUS_CLOCK_BUFFER_DISTINCT_COLUMNS"]:
             args += ["--distinct-columns"]
+        args += ["--row-search", str(self.config["FABULOUS_CLOCK_BUFFER_ROW_SEARCH"])]
         if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
             args += ["--at-output-pin", "--gap-sites", str(self.config["FABULOUS_CLOCK_BUFFER_GAP_SITES"])]
         return super().get_command() + args
