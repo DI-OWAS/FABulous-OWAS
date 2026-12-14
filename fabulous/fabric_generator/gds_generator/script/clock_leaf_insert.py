@@ -8,6 +8,11 @@ FABulous.ClockBufferRow then moves the leaves under the clock strip.
 
 Pins that stay on the clock port net: the tile ports, antenna diodes, and the instances
 matching --keep (the pass buffer that drives the clock output port).
+
+A sink that is a buffer driving only tile output ports (a forwarded clock, e.g. the
+buffer synthesis puts on `assign FAB_USER_CLK = UserCLK`) becomes a leaf of its own:
+it is replaced by a leaf at its position, so the forwarded clock passes one leaf like
+the flip-flops and is not delayed by a shared leaf plus its own buffer.
 """
 
 # ruff: noqa: T201  # OpenROAD runs this script; LibreLane logs its stdout
@@ -26,6 +31,22 @@ LEAF_NET_PREFIX = "clk_leaf_"
 def _centre(inst):  # noqa: ANN001, ANN202
     b = inst.getBBox()
     return (b.xMin() + b.xMax()) // 2, (b.yMin() + b.yMax()) // 2
+
+
+def _drives_only_ports(inst):  # noqa: ANN001, ANN202
+    ins = [it for it in inst.getITerms() if it.isInputSignal()]
+    outs = [it for it in inst.getITerms() if it.isOutputSignal()]
+    if len(ins) != 1 or len(outs) != 1 or outs[0].getNet() is None:
+        return False
+    out_net = outs[0].getNet()
+    # OpenDB Python wrappers compare by object, not by instance: compare names
+    loads = [
+        it
+        for it in out_net.getITerms()
+        if it.getInst().getName() != inst.getName()
+        and it.getInst().getMaster().getType() != "CORE_ANTENNACELL"
+    ]
+    return not loads and len(list(out_net.getBTerms())) > 0
 
 
 def _signal_mterms(master, io_type):  # noqa: ANN001, ANN202
@@ -94,6 +115,7 @@ def main(reader, clock_ports, cell, max_fanout, keep_patterns):  # noqa: ANN001,
         done_nets.add(net.getName())
 
         sinks = []
+        port_drivers = []
         for it in net.getITerms():
             inst = it.getInst()
             if not it.isInputSignal():
@@ -102,7 +124,31 @@ def main(reader, clock_ports, cell, max_fanout, keep_patterns):  # noqa: ANN001,
                 continue
             if any(fnmatch.fnmatch(inst.getName(), p) for p in keep_patterns):
                 continue
-            sinks.append(it)
+            if _drives_only_ports(inst):
+                port_drivers.append(inst)
+            else:
+                sinks.append(it)
+
+        # dbInst.swapMaster would need the liberty cells (STA callback), which this
+        # script does not load: replace the driver instead
+        for inst in port_drivers:
+            old_name, old_cell = inst.getName(), inst.getMaster().getName()
+            out_it = next(it for it in inst.getITerms() if it.isOutputSignal())
+            out_net = out_it.getNet()
+            x, y = inst.getLocation()
+            odb.dbInst_destroy(inst)
+            name = f"{LEAF_INST_PREFIX}{n_leaf}"
+            leaf = odb.dbInst_create(block, master, name)
+            leaf.findITerm(in_pin).connect(net)
+            leaf.findITerm(out_pin).connect(out_net)
+            leaf.setLocation(x, y)
+            leaf.setPlacementStatus("PLACED")
+            print(
+                f"[INFO] clock_leaf_insert: port driver {old_name} ({old_cell}) on "
+                f"{net.getName()} -> {name} ({cell})"
+            )
+            n_leaf += 1
+
         if not sinks:
             print(
                 f"[INFO] clock_leaf_insert: net {net.getName()} has no sinks to buffer"
