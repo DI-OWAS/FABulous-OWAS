@@ -1,11 +1,18 @@
-"""OpenDB script: insert clock leaf buffers on the clock port nets after placement.
+"""OpenDB script: insert clock leaf buffers on the clock port nets.
 
 The register BELs clock their flip-flops from the clock port net directly. This script
-splits the sinks of each clock port net into groups of at most --max-fanout pins, in
-order along the longer side of their bounding box after global placement (x in a wide
-row of flip-flops, y in a column), and drives each group through its own leaf buffer
-(instance clk_leaf_buf_<n>, net clk_leaf_<n>), placed at the centroid of its sinks.
-FABulous.ClockBufferRow then moves the leaves under the clock strip.
+splits the sinks of each clock port net into groups of at most --max-fanout pins and
+drives each group through its own leaf buffer (instance clk_leaf_buf_<n>, net
+clk_leaf_<n>). FABulous.ClockBufferRow then moves the leaves under the clock strip.
+
+--group-by position (after global placement): sinks in order along the longer side of
+their bounding box (x in a wide row of flip-flops, y in a column), each leaf placed at
+the centroid of its group.
+--group-by name (before global placement): sinks in instance name order, leaves left
+unplaced for the global placer. The placer then sees the same netlist as with leaves in
+the RTL; synthesis numbers the flip-flops in BEL order, so name order gives the BEL
+groups of the generated leaves (FLUT51PSDM: the RTL leaves perturb its placement less
+than leaves added after global placement, which left the tile unroutable).
 
 Pins that stay on the clock port net: the tile ports, antenna diodes, and the instances
 matching --keep (the pass buffer that drives the clock output port).
@@ -68,6 +75,12 @@ def _signal_mterms(master, io_type):  # noqa: ANN001, ANN202
     "--max-fanout", type=int, required=True, help="Most sink pins per leaf buffer."
 )
 @click.option(
+    "--group-by",
+    type=click.Choice(["position", "name"]),
+    required=True,
+    help="position: after global placement; name: before it, leaves unplaced.",
+)
+@click.option(
     "--keep",
     "keep_patterns",
     multiple=True,
@@ -75,7 +88,7 @@ def _signal_mterms(master, io_type):  # noqa: ANN001, ANN202
 )
 @click.command()
 @click_odb
-def main(reader, clock_ports, cell, max_fanout, keep_patterns):  # noqa: ANN001, ANN201
+def main(reader, clock_ports, cell, max_fanout, group_by, keep_patterns):  # noqa: ANN001, ANN201, C901
     """Insert the leaf buffers and move the clock sinks onto them."""
     if max_fanout < 1:
         raise SystemExit(
@@ -136,14 +149,21 @@ def main(reader, clock_ports, cell, max_fanout, keep_patterns):  # noqa: ANN001,
             old_name, old_cell = inst.getName(), inst.getMaster().getName()
             out_it = next(it for it in inst.getITerms() if it.isOutputSignal())
             out_net = out_it.getNet()
+            placed = inst.isPlaced()
             x, y = inst.getLocation()
+            if group_by == "position" and not placed:
+                raise SystemExit(
+                    f"clock_leaf_insert: {old_name} is not placed: --group-by position "
+                    "runs after global placement"
+                )
             odb.dbInst_destroy(inst)
             name = f"{LEAF_INST_PREFIX}{n_leaf}"
             leaf = odb.dbInst_create(block, master, name)
             leaf.findITerm(in_pin).connect(net)
             leaf.findITerm(out_pin).connect(out_net)
-            leaf.setLocation(x, y)
-            leaf.setPlacementStatus("PLACED")
+            if placed:
+                leaf.setLocation(x, y)
+                leaf.setPlacementStatus("PLACED")
             print(
                 f"[INFO] clock_leaf_insert: port driver {old_name} ({old_cell}) on "
                 f"{net.getName()} -> {name} ({cell})"
@@ -156,10 +176,21 @@ def main(reader, clock_ports, cell, max_fanout, keep_patterns):  # noqa: ANN001,
             )
             continue
 
-        # x order splits a column of flip-flops into groups spanning its whole height
-        xs, ys = zip(*(_centre(it.getInst()) for it in sinks), strict=True)
-        along_y = max(ys) - min(ys) > max(xs) - min(xs)
-        sinks.sort(key=lambda it: _centre(it.getInst())[:: -1 if along_y else 1])
+        if group_by == "name":
+            sinks.sort(key=lambda it: (it.getInst().getName(), it.getMTerm().getName()))
+        else:
+            unplaced = [
+                it.getInst().getName() for it in sinks if not it.getInst().isPlaced()
+            ]
+            if unplaced:
+                raise SystemExit(
+                    f"clock_leaf_insert: {unplaced[0]} is not placed: --group-by "
+                    "position runs after global placement"
+                )
+            # x order splits a column of flip-flops into groups spanning its height
+            xs, ys = zip(*(_centre(it.getInst()) for it in sinks), strict=True)
+            along_y = max(ys) - min(ys) > max(xs) - min(xs)
+            sinks.sort(key=lambda it: _centre(it.getInst())[:: -1 if along_y else 1])
         n_groups = math.ceil(len(sinks) / max_fanout)
         base, extra = divmod(len(sinks), n_groups)
         start = 0
@@ -174,15 +205,22 @@ def main(reader, clock_ports, cell, max_fanout, keep_patterns):  # noqa: ANN001,
             for it in group:
                 it.disconnect()
                 it.connect(leaf_net)
-            xs, ys = zip(*(_centre(it.getInst()) for it in group), strict=True)
-            x = sum(xs) // len(xs) - master.getWidth() // 2
-            y = sum(ys) // len(ys) - master.getHeight() // 2
-            leaf.setLocation(x, y)
-            leaf.setPlacementStatus("PLACED")
-            print(
-                f"[INFO] clock_leaf_insert: {name} on {net.getName()} drives "
-                f"{len(group)} pins at ({x / dbu:.2f}, {y / dbu:.2f})"
-            )
+            if group_by == "name":
+                print(
+                    f"[INFO] clock_leaf_insert: {name} on {net.getName()} drives "
+                    f"{len(group)} pins {group[0].getInst().getName()} .. "
+                    f"{group[-1].getInst().getName()} (unplaced)"
+                )
+            else:
+                xs, ys = zip(*(_centre(it.getInst()) for it in group), strict=True)
+                x = sum(xs) // len(xs) - master.getWidth() // 2
+                y = sum(ys) // len(ys) - master.getHeight() // 2
+                leaf.setLocation(x, y)
+                leaf.setPlacementStatus("PLACED")
+                print(
+                    f"[INFO] clock_leaf_insert: {name} on {net.getName()} drives "
+                    f"{len(group)} pins at ({x / dbu:.2f}, {y / dbu:.2f})"
+                )
             n_leaf += 1
     if n_leaf == 0:
         raise SystemExit(f"clock_leaf_insert: no leaf buffer inserted on {clock_ports}")

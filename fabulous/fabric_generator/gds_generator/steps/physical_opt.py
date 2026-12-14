@@ -235,12 +235,13 @@ class FABulousClockPinLayer(OdbpyStep):
 
 @Step.factory.register()
 class FABulousClockLeafInsert(OdbpyStep):
-    """Insert the clock leaf buffers on the clock port nets (after global placement).
+    """Insert the clock leaf buffers on the clock port nets.
 
     The register BELs clock their flip-flops from UserCLK directly; this step groups
-    the sinks of each clock port net by x position and drives each group through its
-    own leaf buffer (`clk_leaf_buf_<n>`), so the leaves need no instances in the RTL.
-    Insert before FABulous.ClockBufferRow, which moves the leaves under the strip.
+    the sinks of each clock port net and drives each group through its own leaf buffer
+    (`clk_leaf_buf_<n>`), so the leaves need no instances in the RTL. With
+    FABULOUS_CLOCK_LEAF_GROUP_BY position insert it after global placement, with name
+    before it. FABulous.ClockBufferRow then moves the leaves under the strip.
     """
 
     id = "FABulous.ClockLeafInsert"
@@ -259,6 +260,15 @@ class FABulousClockLeafInsert(OdbpyStep):
             int,
             "Most sink pins per leaf buffer.",
             default=8,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_LEAF_GROUP_BY",
+            Literal["position", "name"],
+            "position: insert after global placement, sinks grouped along their "
+            "spread, leaves at the group centroid. name: insert before global "
+            "placement, sinks grouped in instance name order, leaves placed by the "
+            "global placer.",
+            default="position",
         ),
         Variable(
             "FABULOUS_CLOCK_LEAF_KEEP_PATTERNS",
@@ -283,6 +293,7 @@ class FABulousClockLeafInsert(OdbpyStep):
             args += ["--clock-port", port]
         args += ["--cell", cell]
         args += ["--max-fanout", str(self.config["FABULOUS_CLOCK_LEAF_MAX_FANOUT"])]
+        args += ["--group-by", self.config["FABULOUS_CLOCK_LEAF_GROUP_BY"]]
         for pattern in self.config["FABULOUS_CLOCK_LEAF_KEEP_PATTERNS"]:
             args += ["--keep", pattern]
         return super().get_command() + args
