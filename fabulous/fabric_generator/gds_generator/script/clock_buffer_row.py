@@ -20,6 +20,11 @@ Sinks are not moved.
 turn in x order), so buffers that switch together do not share one pair of supply rails.
 Use even offsets: neighbouring rows share a rail. Diodes stay in the strip row.
 
+--distinct-columns: no two instances moved under one strip share an x range, also in
+different rows: a buffer stacked under another in the same column needs its drop through
+the other one's pin column, and the detailed router left such drops open (NPU_SLICE with
+backend-inserted leaves, whose groups all have their sink centroid in one column).
+
 --at-output-pin: each instance goes next to the tile pin that its output net drives
 instead (row of that pin's centre, against the pin's die edge). Used for the fishbone
 row drivers in the west IO supertiles (one buffer per row, each at its own UserCLKo
@@ -83,6 +88,12 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
     ),
 )
 @click.option(
+    "--distinct-columns",
+    is_flag=True,
+    default=False,
+    help="Keep the instances moved under one strip in distinct x ranges.",
+)
+@click.option(
     "--gap-sites",
     type=int,
     default=4,
@@ -100,6 +111,7 @@ def main(
     at_output_pin: bool,
     at_sink_centroid: bool,
     row_offsets: str,
+    distinct_columns: bool,
     gap_sites: int,
 ) -> None:  # noqa: C901
     """Move the clock buffers into the cell row under the clock pin track."""
@@ -186,6 +198,7 @@ def main(
 
     offsets = [int(o) for o in row_offsets.split(",")]
     n_on_strip = {}  # strip -> buffers placed so far
+    columns = {}  # strip -> x ranges of the instances moved under it
     for inst, pin_c, pin_name in plan:
         strip = None
         x_sink = None if pin_c else pin_name
@@ -216,6 +229,8 @@ def main(
             for a, b, y0, y1 in fixed + moved
             if y0 < rb.yMax() and y1 > rb.yMin()
         ]
+        if distinct_columns and strip is not None:
+            obstacles += columns.get(strip, [])
 
         def free(x, obstacles=obstacles, w=w, x0=x0, rb=rb):  # noqa: ANN001, ANN202
             if x < x0 or x + w > rb.xMax():
@@ -240,6 +255,8 @@ def main(
         inst.setLocation(x_new, rb.yMin())
         inst.setPlacementStatus("FIRM")
         moved.append((x_new, x_new + w, rb.yMin(), rb.yMax()))
+        if strip is not None:
+            columns.setdefault(strip, []).append((x_new, x_new + w))
         to = f" at pin {pin_name}" if pin_name else f" under {strip}"
         info(
             f"clock_buffer_row: {inst.getName()} ({old[0] / dbu:.2f}, "
