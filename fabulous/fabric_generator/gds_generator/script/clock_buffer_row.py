@@ -170,6 +170,8 @@ def main(
         for i in block.getInsts()
         if any(fnmatch.fnmatch(i.getName(), p) for p in patterns)
     ]
+    if not targets:
+        raise SystemExit(f"clock_buffer_row: no instance matches {list(patterns)}")
     if at_output_pin:
         plan = []
         for inst in targets:

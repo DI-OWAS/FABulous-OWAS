@@ -11,6 +11,13 @@ tap the strip. Physical only: the RTL keeps clk_buf, whose simulation model is a
 whose UserCLKo pin drives nothing and sits far from the strip (NPU_SLICE: 170 um): a
 feed-through would hang that wire on the strip.
 
+--outputs GLOB: find the pass buffers by connectivity instead of by name: from each
+output port matching GLOB back through its chain of one-input/one-output cells up to the
+net of an input port (supertiles chain one buffer per subtile). For netlists without PDK
+clock cells in the RTL, where synthesis buffers the clk_buf feed-through with anonymous
+cells. A swapped cell is named <output port>.clk_pass_buf, so the name patterns of later
+steps (ClockBufferRow, ClockLeafInsert keep list, RSZ_DONT_TOUCH_RX) keep matching.
+
 Run after the clock pins are on their layer (FABulous.ClockPinLayer), before placement.
 """
 
@@ -35,12 +42,66 @@ def _create_inst(block, master, name):  # noqa: ANN001, ANN202
     return fn(block, master, name)
 
 
+CLOCK_PASS_SUFFIX = "clk_pass_buf"
+
+
+def _single_in_out(inst):  # noqa: ANN001, ANN202
+    """Return the (input, output) iterm of a one-input/one-output cell, else None."""
+    ins, outs = [], []
+    for t in inst.getITerms():
+        if t.getNet() is None:
+            continue
+        if t.isInputSignal():
+            ins.append(t)
+        elif t.isOutputSignal():
+            outs.append(t)
+    if len(ins) == 1 and len(outs) == 1:
+        return ins[0], outs[0]
+    return None
+
+
+def _feed_through_chain(block, out_port):  # noqa: ANN001, ANN202
+    """Trace from out_port back through one-input/one-output cells to an input port."""
+    bt = block.findBTerm(out_port)
+    if bt is None or bt.getNet() is None:
+        raise SystemExit(f"clock_pass_through: no connected port {out_port}")
+    net = bt.getNet()
+    chain = []
+    while not any(b.getIoType() == "INPUT" for b in net.getBTerms()):
+        drivers = [t for t in net.getITerms() if t.isOutputSignal()]
+        if len(drivers) != 1:
+            raise SystemExit(
+                f"clock_pass_through: net {net.getName()} from {out_port} has "
+                f"{len(drivers)} drivers and no input port"
+            )
+        inst = drivers[0].getInst()
+        pins = _single_in_out(inst)
+        if pins is None:
+            raise SystemExit(
+                f"clock_pass_through: {inst.getName()} ({inst.getMaster().getName()}) "
+                f"on the path to {out_port} is not a one-input/one-output cell"
+            )
+        chain.append(inst)
+        net = pins[0].getNet()
+    if not chain:
+        raise SystemExit(
+            f"clock_pass_through: {out_port} is on an input port net, "
+            "no feed-through cell"
+        )
+    return chain
+
+
 @click.option(
     "--pattern",
     "patterns",
     multiple=True,
-    required=True,
     help="Instance name glob of a clock pass buffer to remove.",
+)
+@click.option(
+    "--outputs",
+    "output_globs",
+    multiple=True,
+    help="Output port glob: find its pass buffers by connectivity.",
 )
 @click.option(
     "--replace-with",
@@ -52,24 +113,52 @@ def _create_inst(block, master, name):  # noqa: ANN001, ANN202
 def main(
     reader: OdbReaderLike,
     patterns: tuple[str, ...],
+    output_globs: tuple[str, ...],
     replace_with: str,
 ) -> None:
     """Turn the clock pass buffers into feed-through wires."""
     block = reader.block
-    insts = [
-        i
-        for i in block.getInsts()
-        if any(fnmatch.fnmatch(i.getName(), p) for p in patterns)
-    ]
+    if bool(patterns) == bool(output_globs):
+        raise SystemExit("clock_pass_through: give either --pattern or --outputs")
+    chains = {}  # output port -> its pass buffers, output end first
+    if output_globs:
+        outs = [
+            bt.getName()
+            for bt in block.getBTerms()
+            if bt.getIoType() == "OUTPUT"
+            and any(fnmatch.fnmatch(bt.getName(), g) for g in output_globs)
+        ]
+        if not outs:
+            raise SystemExit(
+                f"clock_pass_through: no output port matches {list(output_globs)}"
+            )
+        for port in sorted(outs):
+            chains[port] = _feed_through_chain(block, port)
+        insts = [i for chain in chains.values() for i in chain]
+    else:
+        insts = [
+            i
+            for i in block.getInsts()
+            if any(fnmatch.fnmatch(i.getName(), p) for p in patterns)
+        ]
     if not insts:
         raise SystemExit(f"clock_pass_through: no instance matches {list(patterns)}")
     if replace_with:
         master = reader.db.findMaster(replace_with)
         if master is None:
             raise SystemExit(f"clock_pass_through: no cell {replace_with}")
+        new_names = {}
+        for port, chain in chains.items():
+            if len(chain) != 1:
+                raise SystemExit(
+                    f"clock_pass_through: {port} has {len(chain)} pass buffers, "
+                    "--replace-with needs exactly 1"
+                )
+            new_names[chain[0].getName()] = f"{port}.{CLOCK_PASS_SUFFIX}"
         for inst in insts:
             # not dbInst.swapMaster: crashes in OpenSTA when no liberty is loaded
-            name, old = inst.getName(), inst.getMaster().getName()
+            old_name, old = inst.getName(), inst.getMaster().getName()
+            name = new_names.get(old_name, old_name)
             nets = {
                 it.getMTerm().getName(): it.getNet()
                 for it in inst.getITerms()
@@ -81,7 +170,7 @@ def main(
                 net = nets.get(it.getMTerm().getName())
                 if net is not None:
                     it.connect(net)
-            info(f"clock_pass_through: {name} {old} -> {replace_with}")
+            info(f"clock_pass_through: {old_name} {old} -> {name} {replace_with}")
         return
     for inst in insts:
         terms = {it.getMTerm().getName(): it for it in inst.getITerms()}
