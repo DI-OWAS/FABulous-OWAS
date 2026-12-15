@@ -29,6 +29,12 @@ drivers in the west IO supertiles (one buffer per row, each at its own UserCLKo 
 
 --row-search N: if the target row has no free position, try the N rows nearest to
 the target y (N_term_IO_W: its pin row is full of port antenna diodes).
+
+--power-clearance UM --min-layer LAYER: the x range of the instance's strip pin, widened
+by UM, stays the layer spacing away from the power and ground wires on the vertical
+routing layers from LAYER up to below the strip layer. The drop to the pin is fenced to
+that column and shorted to a power stripe in it (NPU_SLICE: leaf pin beside a Metal4
+VPWR stripe).
 """
 
 import fnmatch
@@ -44,6 +50,59 @@ def _pin_centre(bterm):  # noqa: ANN001, ANN202
     for bp in bterm.getBPins():
         for b in bp.getBoxes():
             return (b.xMin() + b.xMax()) // 2, (b.yMin() + b.yMax()) // 2
+    return None
+
+
+def _pin_layer(bterm):  # noqa: ANN001, ANN202
+    for bp in bterm.getBPins():
+        for b in bp.getBoxes():
+            return b.getTechLayer()
+    return None
+
+
+def _power_wires(block, min_layer, strip_layer):  # noqa: ANN001, ANN202
+    """Return (x0, x1, y0, y1) of the power/ground wires on the drop layers.
+
+    The drop layers are the vertical routing layers from MIN_LAYER up to below the
+    strip layer. Each wire is widened by its layer spacing.
+    """
+    tech = block.getTech()
+    lo = tech.findLayer(min_layer)
+    if lo is None:
+        raise SystemExit(f"clock_buffer_row: layer {min_layer} not found")
+    layers = {
+        layer.getName(): layer.getSpacing()
+        for layer in tech.getLayers()
+        if layer.getType() == "ROUTING" and layer.getDirection() == "VERTICAL"
+        and lo.getRoutingLevel()
+        <= layer.getRoutingLevel()
+        < strip_layer.getRoutingLevel()
+    }
+    wires = []
+    for net in block.getNets():
+        if net.getSigType() not in ("POWER", "GROUND"):
+            continue
+        for sw in net.getSWires():
+            for w in sw.getWires():
+                if w.isVia() or w.getTechLayer().getName() not in layers:
+                    continue
+                sp = layers[w.getTechLayer().getName()]
+                wires.append((w.xMin() - sp, w.xMax() + sp, w.yMin(), w.yMax()))
+    return wires
+
+
+def _strip_pin_x(inst, strip_nets, orient):  # noqa: ANN001, ANN202
+    """Return the x range of the pin on a strip net, relative to the origin, or None."""
+    w = inst.getMaster().getWidth()
+    for it in inst.getITerms():
+        if it.getNet() is None or it.getNet().getName() not in strip_nets:
+            continue
+        b = it.getMTerm().getBBox()
+        if orient in ("R0", "MX"):
+            return b.xMin(), b.xMax()
+        if orient in ("MY", "R180"):
+            return w - b.xMax(), w - b.xMin()
+        raise SystemExit(f"clock_buffer_row: row orientation {orient} not supported")
     return None
 
 
@@ -65,12 +124,16 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
               help="Keep the instances moved under one strip in distinct x ranges.")
 @click.option("--row-search", type=int, default=0,
               help="Rows nearest to the target y to try when the target row is full.")
+@click.option("--power-clearance", type=float, default=None,
+              help="Keep the strip pin column, widened by this (um), off power wires.")
+@click.option("--min-layer", default=None,
+              help="Lowest routing layer of the drops (with --power-clearance).")
 @click.option("--gap-sites", type=int, default=4,
               help="Free sites between a moved buffer and its moved diodes (FIRM cells: DPL cannot "
                    "shift them to make room for DPL_CELL_PADDING; use 2 x padding).")
 @click.command()
 @click_odb
-def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_offsets, distinct_columns, row_search, gap_sites):  # noqa: ANN001, ANN201,C901
+def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_offsets, distinct_columns, row_search, power_clearance, min_layer, gap_sites):  # noqa: ANN001, ANN201,C901,E501
     block = reader.block
     dbu = block.getDbUnitsPerMicron()
     rows = list(block.getRows())
@@ -92,6 +155,17 @@ def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_off
         if not ys:
             raise SystemExit(f"clock_buffer_row: no pin shape for {clock_ports}")
         y_pin = ys[0]
+
+    power = []
+    if power_clearance is not None:
+        if at_output_pin or min_layer is None:
+            raise SystemExit(
+                "clock_buffer_row: --power-clearance needs --min-layer, "
+                "not --at-output-pin"
+            )
+        strip_layer = _pin_layer(block.findBTerm(y_by_net[next(iter(y_by_net))][1]))
+        power = _power_wires(block, min_layer, strip_layer)
+        clearance = round(power_clearance * dbu)
 
     def _strip_y(inst):  # noqa: ANN001, ANN202
         """Pin y of the clock port net the buffer's input is on (first clock port if none)."""
@@ -179,9 +253,21 @@ def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_off
             obstacles = [(a, b) for a, b, y0, y1 in fixed + moved if y0 < rb.yMax() and y1 > rb.yMin()]
             if distinct_columns and strip is not None:
                 obstacles += columns.get(strip, [])
+            pin_x = _strip_pin_x(inst, y_by_net, row.getOrient()) if power else None
+            power_cols = []
+            if pin_x is not None:
+                # wires crossed by the drop between the row and the strip
+                ya, yb = min(rb.yMin(), y_strip), max(rb.yMax(), y_strip)
+                power_cols = [(a, b) for a, b, y0, y1 in power if y0 < yb and y1 > ya]
 
-            def free(x, obstacles=obstacles, w=w, x0=x0, rb=rb):  # noqa: ANN001, ANN202
+            def free(x, obstacles=obstacles, w=w, x0=x0, rb=rb, pin_x=pin_x,  # noqa: ANN001, ANN202
+                     power_cols=power_cols):  # noqa: ANN001
                 if x < x0 or x + w > rb.xMax():
+                    return False
+                if pin_x is not None and not all(
+                    x + pin_x[1] + clearance <= a or x + pin_x[0] - clearance >= b
+                    for a, b in power_cols
+                ):
                     return False
                 return all(x + w <= a or x >= b for a, b in obstacles)
 
