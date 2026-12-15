@@ -374,6 +374,16 @@ class FABulousClockBufferRow(OdbpyStep):
             default=0,
         ),
         Variable(
+            "FABULOUS_CLOCK_BUFFER_POWER_CLEARANCE",
+            float | None,
+            "If set (µm): the x range of each moved buffer's strip pin, widened by "
+            "this, stays the layer spacing away from the power wires on the vertical "
+            "layers from RT_MIN_LAYER up to the strip layer. Its drop is fenced to "
+            "that column (FABULOUS_CLOCK_STRIP_FENCE: use the same value) and shorts "
+            "to a stripe in it.",
+            default=None,
+        ),
+        Variable(
             "FABULOUS_CLOCK_BUFFER_GAP_SITES",
             int,
             "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN: free sites between the moved "
@@ -404,6 +414,10 @@ class FABulousClockBufferRow(OdbpyStep):
         if self.config["FABULOUS_CLOCK_BUFFER_DISTINCT_COLUMNS"]:
             args += ["--distinct-columns"]
         args += ["--row-search", str(self.config["FABULOUS_CLOCK_BUFFER_ROW_SEARCH"])]
+        if self.config["FABULOUS_CLOCK_BUFFER_POWER_CLEARANCE"] is not None:
+            clearance = self.config["FABULOUS_CLOCK_BUFFER_POWER_CLEARANCE"]
+            args += ["--power-clearance", str(clearance)]
+            args += ["--min-layer", self.config["RT_MIN_LAYER"]]
         if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
             args += [
                 "--at-output-pin",
