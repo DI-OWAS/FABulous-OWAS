@@ -546,6 +546,14 @@ class FABulousClockPassThrough(OdbpyStep):
             default=["*clk_pass_buf*"],
         ),
         Variable(
+            "FABULOUS_CLOCK_PASS_OUTPUTS",
+            list[str] | None,
+            "Output port globs of the clock feed-throughs: find their pass buffers by "
+            "connectivity instead of FABULOUS_CLOCK_PASS_PATTERNS (netlists without "
+            "PDK clock cells, where synthesis buffers the feed-through with anonymous "
+            "cells).",
+        ),
+        Variable(
             "FABULOUS_CLOCK_PASS_CELL",
             str | None,
             "Swap the pass buffers for this cell instead of removing them (UserCLKo "
@@ -560,8 +568,13 @@ class FABulousClockPassThrough(OdbpyStep):
     def get_command(self) -> list[str]:
         """Pass the instance patterns to the script."""
         args = []
-        for pattern in self.config["FABULOUS_CLOCK_PASS_PATTERNS"]:
-            args += ["--pattern", pattern]
+        outputs = self.config["FABULOUS_CLOCK_PASS_OUTPUTS"]
+        if outputs is not None:
+            for glob in outputs:
+                args += ["--outputs", glob]
+        else:
+            for pattern in self.config["FABULOUS_CLOCK_PASS_PATTERNS"]:
+                args += ["--pattern", pattern]
         if self.config["FABULOUS_CLOCK_PASS_CELL"]:
             args += ["--replace-with", self.config["FABULOUS_CLOCK_PASS_CELL"]]
         return super().get_command() + args
