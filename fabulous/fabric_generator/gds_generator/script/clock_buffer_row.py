@@ -112,6 +112,8 @@ def main(reader, clock_ports, patterns, at_output_pin, at_sink_centroid, row_off
     moved = []
 
     targets = [i for i in block.getInsts() if any(fnmatch.fnmatch(i.getName(), p) for p in patterns)]
+    if not targets:
+        raise SystemExit(f"clock_buffer_row: no instance matches {list(patterns)}")
     if at_output_pin:
         plan = []
         for inst in targets:
