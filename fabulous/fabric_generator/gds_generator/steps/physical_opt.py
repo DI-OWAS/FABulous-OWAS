@@ -208,6 +208,15 @@ class FABulousClockPinLayer(OdbpyStep):
             "same pin offset as a single-row tile and abutted pins line up.",
             default=None,
         ),
+        Variable(
+            "FABULOUS_CLOCK_PIN_ALIGN",
+            list[str] | None,
+            "PIN=REF entries, applied after the moves: PIN keeps its layer and edge "
+            "and goes to the track nearest REF's centre, clear of obstructions and "
+            "other pins (per-row UserCLK input pins at the height of their UserCLKo "
+            "strip pin).",
+            default=None,
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -232,6 +241,8 @@ class FABulousClockPinLayer(OdbpyStep):
             args += ["--row-pitch", str(self.config["FABULOUS_CLOCK_PIN_ROW_PITCH"])]
         for pin in pins:
             args += ["--pin", pin]
+        for spec in self.config["FABULOUS_CLOCK_PIN_ALIGN"] or []:
+            args += ["--align", spec]
         obstructions = self.config["ROUTING_OBSTRUCTIONS"]
         if not obstructions:
             warn(
