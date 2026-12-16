@@ -3,6 +3,11 @@
 The pin keeps its die edge. Its centre goes to the track of the new layer nearest
 to the old centre that keeps the layer spacing (plus a clearance) to every
 obstruction given on that layer.
+
+--align PIN=REF (after the moves): PIN keeps its layer and edge and goes to the track
+nearest to REF's centre, clear of the obstructions and other pins on its layer. Used for
+the per-row UserCLK input pins of the west IO supertiles: at the height of their row's
+UserCLKo strip pin, so the row driver beside the input pin drives the strip straight.
 """
 
 from typing import Any
@@ -40,6 +45,13 @@ def _track_positions(block: Any, layer: Any, horizontal: bool) -> list[int]:  # 
     help="Fabric row pitch in um (supertiles): snap every pin in its own row, using "
     "row 0's tracks shifted by the row, so all rows get a single tile's offset.",
 )
+@click.option(
+    "--align",
+    "aligns",
+    multiple=True,
+    type=str,
+    help="PIN=REF: move PIN on its own layer to the track nearest REF's centre.",
+)
 @click.command()
 @click_odb
 def clock_pin_layer(
@@ -49,8 +61,9 @@ def clock_pin_layer(
     obstructions: tuple[str, ...],
     clearance: float,
     row_pitch: float,
+    aligns: tuple[str, ...],
 ) -> None:
-    """Move the given pins to `layer_name`."""
+    """Move the given pins to `layer_name`, then align the `aligns` pins."""
     block = reader.block
     tech = reader.db.getTech()
     dbu = block.getDbUnitsPerMicron()
@@ -164,6 +177,106 @@ def clock_pin_layer(
             f"{name}: {old_layer} at {old / dbu:.3f} -> "
             f"{layer_name} at {new / dbu:.3f} um"
         )
+
+    for spec in aligns:
+        _align_pin(block, spec, round(clearance * dbu))
+
+
+def _first_box(block: Any, name: str) -> Any:  # noqa: ANN401
+    """Return the first pin shape of `name`; fail if the pin or its shape is missing."""
+    bterm = block.findBTerm(name)
+    if bterm is None:
+        raise click.ClickException(f"Pin {name} not found")
+    for bp in bterm.getBPins():
+        for b in bp.getBoxes():
+            return b
+    raise click.ClickException(f"Pin {name} has no shape")
+
+
+def _align_pin(block: Any, spec: str, clearance: int) -> None:  # noqa: ANN401
+    """Move PIN of `spec` (PIN=REF) on its layer and edge to the track nearest REF."""
+    name, sep, ref = spec.partition("=")
+    if not sep or not name or not ref:
+        raise click.ClickException(f"--align {spec}: expected PIN=REF")
+    dbu = block.getDbUnitsPerMicron()
+    die = block.getDieArea()
+    box = _first_box(block, name)
+    rbox = _first_box(block, ref)
+    layer = box.getTechLayer()
+    horizontal = layer.getDirection() == "HORIZONTAL"
+    on_vertical_edge = box.xMin() <= die.xMin() or box.xMax() >= die.xMax()
+    if on_vertical_edge != horizontal:
+        raise click.ClickException(
+            f"{name}: layer {layer.getName()} does not run off its edge"
+        )
+    half = layer.getWidth() // 2
+    spacing = layer.getSpacing() + clearance
+    # pin extent along the edge normal stays as placed
+    n_lo, n_hi = (box.xMin(), box.xMax()) if horizontal else (box.yMin(), box.yMax())
+    a_lo, a_hi = (die.yMin(), die.yMax()) if horizontal else (die.xMin(), die.xMax())
+    old = (
+        (box.yMin() + box.yMax()) // 2 if horizontal else (box.xMin() + box.xMax()) // 2
+    )
+    target = (
+        (rbox.yMin() + rbox.yMax()) // 2
+        if horizontal
+        else (rbox.xMin() + rbox.xMax()) // 2
+    )
+
+    # (x1, y1, x2, y2) on the pin's layer inside the die: obstructions, other pins
+    blockers = []
+    for ob in block.getObstructions():
+        b = ob.getBBox()
+        if b.getTechLayer().getName() == layer.getName():
+            blockers.append((b.xMin(), b.yMin(), b.xMax(), b.yMax()))
+    for bt in block.getBTerms():
+        if bt.getName() == name:
+            continue
+        for bp in bt.getBPins():
+            for b in bp.getBoxes():
+                if b.getTechLayer().getName() == layer.getName():
+                    blockers.append((b.xMin(), b.yMin(), b.xMax(), b.yMax()))
+    blockers = [
+        o
+        for o in blockers
+        if o[0] < die.xMax()
+        and o[2] > die.xMin()
+        and o[1] < die.yMax()
+        and o[3] > die.yMin()
+    ]
+
+    def clear(c: int) -> bool:
+        t_lo, t_hi = c - half - spacing, c + half + spacing
+        if t_lo < a_lo or t_hi > a_hi:
+            return False
+        m_lo, m_hi = n_lo - spacing, n_hi + spacing
+        for x1, y1, x2, y2 in blockers:
+            tx1, tx2, nx1, nx2 = (y1, y2, x1, x2) if horizontal else (x1, x2, y1, y2)
+            if t_lo < tx2 and tx1 < t_hi and m_lo < nx2 and nx1 < m_hi:
+                return False
+        return True
+
+    tracks = sorted(
+        _track_positions(block, layer, horizontal), key=lambda t: abs(t - target)
+    )
+    new = next((t for t in tracks if clear(t)), None)
+    if new is None:
+        raise click.ClickException(
+            f"{name}: no free track on {layer.getName()} near {ref}"
+        )
+    bterm = block.findBTerm(name)
+    for bp in list(bterm.getBPins()):
+        odb.dbBPin.destroy(bp)
+    bp = odb.dbBPin.create(bterm)
+    if horizontal:
+        odb.dbBox.create(bp, layer, n_lo, new - half, n_hi, new + half)
+    else:
+        odb.dbBox.create(bp, layer, new - half, n_lo, new + half, n_hi)
+    bp.setPlacementStatus("FIRM")
+    info(
+        f"{name}: {layer.getName()} at {old / dbu:.3f} -> {new / dbu:.3f} um "
+        f"(aligned to {ref} at {target / dbu:.3f})"
+    )
 
 
 if __name__ == "__main__":
