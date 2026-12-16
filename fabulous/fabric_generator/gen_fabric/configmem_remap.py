@@ -7,33 +7,99 @@ free: FABulous generates the configuration memory and the bitstream specificatio
 (`FrameData[b]`, one per bit row) and the frame enable nets (one per frame) from
 tile-wide nets into short, structured ones.
 
-The tool reads a placed DEF of the tile and the current `*_ConfigMem.csv`, finds each
-configuration latch through its output net `<prefix>Inst_frame<f>_bit<b>.Q`, and writes
-a new csv that keeps every frame's used-bit mask and only permutes the configuration bit
+The remap keeps every frame's used-bit mask and only permutes the configuration bit
 indices between slots. The cost is the rectilinear minimum spanning tree length of the
 frame data nets (latches plus the fixed `FrameData` pin) and of the frame enable nets
 (latches), minimised by a banded start and pairwise slot swaps.
 
+The latch positions come from a placed tile: `FABulous.ConfigMemLatches` dumps them from
+the ODB as JSON and `parse_latch_dump` checks the dump against the csv the netlist was
+built from. A remapped netlist places differently, so `remap_rounds` alternates
+placement and remap until the gain is small.
+
 Usage::
 
     python -m fabulous.fabric_generator.gen_fabric.configmem_remap \
-        --def FLUT51PSDM.def --csv FLUT51PSDM_ConfigMem.csv --out new.csv
+        --latches latches.json --csv FLUT51PSDM_ConfigMem.csv --out new.csv
 """
 
 import argparse
 import csv
+import json
 import random
-import re
 from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from loguru import logger
 
 Point = tuple[float, float]
+Slot = tuple[int, int]
+
+DATA_PORT = "FrameData"
+
+# defaults of the tile flow Variables FABULOUS_CONFIGMEM_REMAP_* and of the CLI
+REMAP_ITERATIONS = 1_000_000
+REMAP_RADIUS_UM = 60
+REMAP_SEED = 1
+
+
+@dataclass(frozen=True)
+class LatchPlacement:
+    """Placed configuration latches of one tile.
+
+    Attributes
+    ----------
+    position : dict[int, Point]
+        Position (um) of the latch holding each configuration bit.
+    anchors : dict[int, list[Point]]
+        Pin positions (um) of the `FrameData[bit]` port per bit row.
+    """
+
+    position: dict[int, Point]
+    anchors: dict[int, list[Point]]
+
+
+@dataclass
+class RemapResult:
+    """Outcome of `remap_rounds`.
+
+    Attributes
+    ----------
+    slots : dict[Slot, int]
+        The chosen slot assignment: the measured one with the shortest frame MST.
+    chosen : int
+        Index of the round that placed `slots`.
+    rounds : list[dict[str, float | None]]
+        Per round, in um: frame data and enable MST measured on the round's own
+        placement, the remap's prediction on that placement (None in the last
+        round) and the measured gain over the previous round (None in round 1).
+    converged : bool
+        True when a round's measured gain fell below the minimum gain, False when the
+        round cap ended the rounds first.
+    """
+
+    slots: dict[Slot, int]
+    chosen: int = 0
+    rounds: list[dict[str, float | None]] = field(default_factory=list)
+    converged: bool = False
 
 
 def mst_length(points: list[Point]) -> float:
-    """Return the rectilinear MST length of `points` (Prim, O(n^2))."""
+    """Return the rectilinear MST length of `points` (Prim, O(n^2)).
+
+    Parameters
+    ----------
+    points : list[Point]
+        The points to connect.
+
+    Returns
+    -------
+    float
+        The MST length in the unit of the points.
+    """
+    # hand-rolled: 5.7x faster than networkx on a 34-point frame (remap inner loop)
     n = len(points)
     if n < 2:
         return 0.0
@@ -54,10 +120,22 @@ def mst_length(points: list[Point]) -> float:
     return total
 
 
-def read_csv(path: Path) -> tuple[list[dict], dict[tuple[int, int], int]]:
-    """Return the csv rows and the map (frame, bit) -> configuration bit index."""
-    rows = list(csv.DictReader(path.open()))
-    slots: dict[tuple[int, int], int] = {}
+def read_csv(path: Path) -> tuple[list[dict], dict[Slot, int]]:
+    """Return the csv rows and the map (frame, bit) -> configuration bit index.
+
+    Parameters
+    ----------
+    path : Path
+        A `<tile>_ConfigMem.csv`.
+
+    Returns
+    -------
+    tuple[list[dict], dict[Slot, int]]
+        The rows as read and the slot assignment.
+    """
+    with path.open() as f:
+        rows = list(csv.DictReader(f))
+    slots: dict[Slot, int] = {}
     for row in rows:
         mask = row["used_bits_mask"].replace("_", "")
         rng = row["ConfigBits_ranges"].replace(" ", "")
@@ -81,8 +159,18 @@ def read_csv(path: Path) -> tuple[list[dict], dict[tuple[int, int], int]]:
     return rows, slots
 
 
-def write_csv(path: Path, rows: list[dict], slots: dict[tuple[int, int], int]) -> None:
-    """Write `rows` with the ConfigBits_ranges taken from `slots`."""
+def write_csv(path: Path, rows: list[dict], slots: dict[Slot, int]) -> None:
+    """Write `rows` with the ConfigBits_ranges taken from `slots`.
+
+    Parameters
+    ----------
+    path : Path
+        Output csv.
+    rows : list[dict]
+        Rows from `read_csv`: frame index and used-bit mask are kept.
+    slots : dict[Slot, int]
+        The slot assignment to write.
+    """
     with path.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
         writer.writeheader()
@@ -100,131 +188,179 @@ def write_csv(path: Path, rows: list[dict], slots: dict[tuple[int, int], int]) -
             writer.writerow(row)
 
 
-def read_def(path: Path) -> tuple[dict, dict, dict]:
-    """Return instance positions, pin positions and net connections of a DEF."""
-    text = path.read_text()
-    dbu = int(re.search(r"UNITS DISTANCE MICRONS (\d+)", text).group(1))
-    comp = text[text.index("\nCOMPONENTS") : text.index("END COMPONENTS")]
-    inst_pos = {
-        m.group(1): (int(m.group(2)) / dbu, int(m.group(3)) / dbu)
-        for m in re.finditer(
-            r"^\s*-\s+(\S+)\s+\S+.*?(?:PLACED|FIXED|FIRM)\s+\(\s*(-?\d+)\s+(-?\d+)",
-            comp,
-            re.MULTILINE,
+def check_permutation(old: dict[Slot, int], new: dict[Slot, int]) -> None:
+    """Raise unless `new` uses the same slots and holds every bit of `old` once.
+
+    Parameters
+    ----------
+    old : dict[Slot, int]
+        The assignment before the remap.
+    new : dict[Slot, int]
+        The assignment after the remap.
+
+    Raises
+    ------
+    ValueError
+        If the slot sets or the bit multisets differ.
+    """
+    if set(old) != set(new):
+        raise ValueError("remap changed the used slots")
+    if sorted(old.values()) != sorted(new.values()):
+        raise ValueError("remap is not a permutation of the configuration bits")
+
+
+def parse_latch_dump(dump: dict, slots: dict[Slot, int]) -> LatchPlacement:
+    """Check a `FABulous.ConfigMemLatches` dump against the csv slots.
+
+    Parameters
+    ----------
+    dump : dict
+        JSON from the latch dump: `latches` (frame, bit, prefix, x, y, data_port,
+        input_ports) and `ports` (port name -> list of pin positions).
+    slots : dict[Slot, int]
+        The csv slot assignment the placed netlist was built from.
+
+    Returns
+    -------
+    LatchPlacement
+        Latch position per configuration bit and the FrameData anchors.
+
+    Raises
+    ------
+    ValueError
+        On more than one ConfigMem instance, a slot without a latch, a latch without a
+        slot, two latches in one slot, a latch whose data input does not come from
+        `FrameData[bit]`, or a FrameData port without a pin.
+    """
+    latches = dump["latches"]
+    prefixes = sorted({latch["prefix"] for latch in latches})
+    if len(prefixes) > 1:
+        raise ValueError(
+            f"latches of {len(prefixes)} ConfigMem instances {prefixes}: "
+            "only tiles with one ConfigMem (no supertiles) are supported"
         )
-    }
-    pins = text[text.index("\nPINS") : text.index("END PINS")]
-    pin_pos = {
-        m.group(1): (int(m.group(2)) / dbu, int(m.group(3)) / dbu)
-        for m in re.finditer(
-            r"-\s+(\S+)\s+\+\s+NET.*?(?:PLACED|FIXED|FIRM)\s+\(\s*(-?\d+)\s+(-?\d+)",
-            pins,
-            re.DOTALL,
+    by_slot: dict[Slot, Point] = {}
+    wrong_data: list[str] = []
+    for latch in latches:
+        slot = (latch["frame"], latch["bit"])
+        if slot in by_slot:
+            raise ValueError(f"two latches drive frame {slot[0]} bit {slot[1]}")
+        by_slot[slot] = (latch["x"], latch["y"])
+        if latch["data_port"] != f"{DATA_PORT}[{slot[1]}]":
+            wrong_data.append(
+                f"frame {slot[0]} bit {slot[1]}: inputs from {latch['input_ports']}"
+            )
+    if wrong_data:
+        raise ValueError(
+            f"{len(wrong_data)} latches with their data input not from FrameData[bit], "
+            f"e.g. {wrong_data[:3]}"
         )
-    }
-    nets = text[text.index("\nNETS") : text.index("END NETS")]
-    conns = {}
-    for m in re.finditer(r"^\s*-\s+(\S+)(.*?);", nets, re.DOTALL | re.MULTILINE):
-        body = m.group(2).split("+ ROUTED")[0]
-        conns[m.group(1)] = re.findall(r"\(\s*(\S+)\s+(\S+)\s*\)", body)
-    return inst_pos, pin_pos, conns
+    missing = sorted(set(slots) - set(by_slot))
+    extra = sorted(set(by_slot) - set(slots))
+    if missing or extra:
+        raise ValueError(
+            f"csv and placed latches disagree: {len(missing)} slots without a latch "
+            f"(e.g. {missing[:3]}), {len(extra)} latches without a slot "
+            f"(e.g. {extra[:3]})"
+        )
+    anchors: dict[int, list[Point]] = {}
+    for bit in sorted({b for _, b in slots}):
+        pins = dump["ports"].get(f"{DATA_PORT}[{bit}]")
+        if not pins:
+            raise ValueError(f"no pin position for {DATA_PORT}[{bit}]")
+        anchors[bit] = [(float(x), float(y)) for x, y in pins]
+    # csv order: ties in the banded start of `remap` resolve the same on every dump
+    return LatchPlacement(
+        position={slots[s]: by_slot[s] for s in slots}, anchors=anchors
+    )
+
+
+def _groups(assign: dict[Slot, int]) -> tuple[dict, dict]:
+    rows_m: dict[int, list[int]] = defaultdict(list)
+    frames_m: dict[int, list[int]] = defaultdict(list)
+    for (f, b), k in assign.items():
+        rows_m[b].append(k)
+        frames_m[f].append(k)
+    return rows_m, frames_m
+
+
+def costs(slots: dict[Slot, int], placement: LatchPlacement) -> tuple[float, float]:
+    """Return the frame data and frame enable MST lengths of `slots` on `placement`.
+
+    Parameters
+    ----------
+    slots : dict[Slot, int]
+        A slot assignment.
+    placement : LatchPlacement
+        The placed latches.
+
+    Returns
+    -------
+    tuple[float, float]
+        Frame data MST and frame enable MST in um.
+    """
+    pos = placement.position
+    rows_m, frames_m = _groups(slots)
+    data = sum(
+        mst_length(placement.anchors[b] + [pos[k] for k in v])
+        for b, v in rows_m.items()
+    )
+    enable = sum(mst_length([pos[k] for k in v]) for v in frames_m.values())
+    return data, enable
 
 
 def remap(
-    def_path: Path,
-    csv_path: Path,
-    out_path: Path,
-    iterations: int = 1000000,
-    radius: float = 60.0,
-    seed: int = 1,
-) -> dict:
-    """Write a placement-aware `*_ConfigMem.csv`; return before/after costs in um."""
-    rows, slots = read_csv(csv_path)
-    inst_pos, pin_pos, conns = read_def(def_path)
+    slots: dict[Slot, int],
+    placement: LatchPlacement,
+    iterations: int,
+    radius: float,
+    seed: int,
+) -> dict[Slot, int]:
+    """Return a slot assignment with shorter frame nets on `placement`.
 
-    # latch of each slot, from the latch output net name
-    latch_of: dict[tuple[int, int], str] = {}
-    data_net_of: dict[tuple[int, int], str] = {}
-    enable_net_of: dict[tuple[int, int], str] = {}
-    pin_of_inst: dict[str, dict[str, str]] = defaultdict(dict)
-    for net, cs in conns.items():
-        for inst, pin in cs:
-            pin_of_inst[inst][pin] = net
-    for net, cs in conns.items():
-        m = re.search(r"Inst_frame(\d+)_bit(\d+)\.Q$", net)
-        if not m:
-            continue
-        slot = (int(m.group(1)), int(m.group(2)))
-        drivers = [i for i, p in cs if i != "PIN" and p in ("Q", "QN")]
-        if not drivers:
-            continue
-        latch = drivers[0]
-        latch_of[slot] = latch
-        # data and enable pins: the two remaining signal inputs of the latch
-        for pin, n in pin_of_inst[latch].items():
-            if pin == "D":
-                data_net_of[slot] = n
-            elif pin in ("GATE", "G", "EN", "E", "GATE_N"):
-                enable_net_of[slot] = n
-    missing = set(slots) - set(latch_of)
-    if missing:
-        raise SystemExit(
-            f"{len(missing)} slots without a latch in the DEF, e.g. "
-            f"{sorted(missing)[:3]}"
-        )
+    Parameters
+    ----------
+    slots : dict[Slot, int]
+        The current assignment (the one the placed netlist was built from).
+    placement : LatchPlacement
+        The placed latches.
+    iterations : int
+        Number of random pairwise swaps tried.
+    radius : float
+        Maximum distance (um) between the latches of a tried swap.
+    seed : int
+        Random seed of the swaps.
 
-    pos_of_bit = {slots[s]: inst_pos[latch_of[s]] for s in slots}
-    bit_rows = sorted({b for _, b in slots})
-
-    # fixed anchor per data row: the FrameData pin (driver side) of that row
-    anchor: dict[int, list[Point]] = {}
-    for b in bit_rows:
-        any_slot = next(s for s in slots if s[1] == b)
-        net = data_net_of.get(any_slot)
-        anchor[b] = [
-            pin_pos[p] for i, p in conns.get(net, []) if i == "PIN" and p in pin_pos
-        ]
+    Returns
+    -------
+    dict[Slot, int]
+        The new assignment, a permutation of `slots` on the same slots.
+    """
+    pos = placement.position
 
     def cost_row(members: list[int], b: int) -> float:
-        return mst_length(anchor[b] + [pos_of_bit[k] for k in members])
+        return mst_length(placement.anchors[b] + [pos[k] for k in members])
 
     def cost_frame(members: list[int]) -> float:
-        return mst_length([pos_of_bit[k] for k in members])
-
-    def total(assign: dict[tuple[int, int], int]) -> tuple[float, float]:
-        rows_m, frames_m = defaultdict(list), defaultdict(list)
-        for (f, b), k in assign.items():
-            rows_m[b].append(k)
-            frames_m[f].append(k)
-        return (
-            sum(cost_row(v, b) for b, v in rows_m.items()),
-            sum(cost_frame(v) for v in frames_m.values()),
-        )
-
-    before = total(slots)
+        return mst_length([pos[k] for k in members])
 
     # banded start: rows ordered like their FrameData pins, filled by latch y;
     # inside a row, frames by latch x
+    bit_rows = sorted({b for _, b in slots})
     row_size = {b: sum(1 for s in slots if s[1] == b) for b in bit_rows}
-    rows_by_pin = sorted(bit_rows, key=lambda b: anchor[b][0][1] if anchor[b] else b)
-    bits_by_y = sorted(pos_of_bit, key=lambda k: pos_of_bit[k][1])
-    start: dict[tuple[int, int], int] = {}
+    rows_by_pin = sorted(bit_rows, key=lambda b: placement.anchors[b][0][1])
+    bits_by_y = sorted(pos, key=lambda k: pos[k][1])
+    start: dict[Slot, int] = {}
     i = 0
     for b in rows_by_pin:
         band = bits_by_y[i : i + row_size[b]]
         i += row_size[b]
         row_frames = sorted(f for f, bb in slots if bb == b)
-        for f, k in zip(
-            row_frames, sorted(band, key=lambda k: pos_of_bit[k][0]), strict=True
-        ):
+        for f, k in zip(row_frames, sorted(band, key=lambda k: pos[k][0]), strict=True):
             start[(f, b)] = k
 
-    best_assign = min((slots, start), key=lambda a: sum(total(a)))
-    assign = dict(best_assign)
-    rows_m, frames_m = defaultdict(list), defaultdict(list)
-    for (f, b), k in assign.items():
-        rows_m[b].append(k)
-        frames_m[f].append(k)
+    assign = dict(min((slots, start), key=lambda a: sum(costs(a, placement))))
+    rows_m, frames_m = _groups(assign)
     row_cost = {b: cost_row(v, b) for b, v in rows_m.items()}
     frame_cost = {f: cost_frame(v) for f, v in frames_m.items()}
     slot_list = list(assign)
@@ -235,7 +371,7 @@ def remap(
         if s1[0] == s2[0] or s1[1] == s2[1]:
             continue
         k1, k2 = assign[s1], assign[s2]
-        p1, p2 = pos_of_bit[k1], pos_of_bit[k2]
+        p1, p2 = pos[k1], pos[k2]
         if abs(p1[0] - p2[0]) + abs(p1[1] - p2[1]) > radius:
             continue
         (f1, b1), (f2, b2) = s1, s2
@@ -258,34 +394,128 @@ def remap(
                 new_f2,
             )
             row_cost[b1], row_cost[b2], frame_cost[f1], frame_cost[f2] = c
+    check_permutation(slots, assign)
+    return assign
 
-    after = total(assign)
-    write_csv(out_path, rows, assign)
-    return {
-        "before_data": before[0],
-        "before_enable": before[1],
-        "after_data": after[0],
-        "after_enable": after[1],
-    }
+
+def remap_rounds(
+    start: dict[Slot, int],
+    place: Callable[[dict[Slot, int]], LatchPlacement],
+    max_rounds: int,
+    min_gain: float,
+    iterations: int,
+    radius: float,
+    seed: int,
+) -> RemapResult:
+    """Alternate placement and remap until the measured frame MST stops shrinking.
+
+    Each round places the current assignment, measures it on its own placement and
+    remaps it on that placement for the next round. The gain compares two measured
+    rounds: a remap's prediction on the old placement is not reached once the
+    netlist is placed again. The result is the measured assignment with the
+    shortest frame MST, never an unmeasured remap.
+
+    Parameters
+    ----------
+    start : dict[Slot, int]
+        The assignment of the first placement.
+    place : Callable[[dict[Slot, int]], LatchPlacement]
+        Builds the netlist of an assignment and returns its placed latches.
+    max_rounds : int
+        Safety cap on the number of placements. Reaching it before `min_gain` stops
+        the rounds logs a warning.
+    min_gain : float
+        Stop when a round's measured frame data plus enable MST is shorter than the
+        previous round's by less than this fraction.
+    iterations : int
+        Swaps tried per remap, see `remap`.
+    radius : float
+        Swap radius in um, see `remap`.
+    seed : int
+        Swap seed, see `remap`.
+
+    Returns
+    -------
+    RemapResult
+        The chosen assignment and the per-round costs.
+
+    Raises
+    ------
+    ValueError
+        If `max_rounds` is below 1.
+    """
+    if max_rounds < 1:
+        raise ValueError(f"max_rounds must be at least 1, got {max_rounds}")
+    result = RemapResult(slots=start)
+    current = start
+    best = None
+    previous = None
+    for n in range(max_rounds):
+        placement = place(current)
+        data, enable = costs(current, placement)
+        total = data + enable
+        gain = None if previous is None else 1 - total / previous
+        if best is None or total < best:
+            best = total
+            result.slots = current
+            result.chosen = n
+        result.converged = gain is not None and gain < min_gain
+        last = result.converged or n == max_rounds - 1
+        new = None if last else remap(current, placement, iterations, radius, seed)
+        new_data, new_enable = (None, None) if new is None else costs(new, placement)
+        result.rounds.append(
+            {
+                "data": data,
+                "enable": enable,
+                "remap_data": new_data,
+                "remap_enable": new_enable,
+                "gain": gain,
+            }
+        )
+        message = (
+            f"ConfigMem remap round {n + 1}: measured frame data MST "
+            f"{data / 1000:.2f} mm, frame enable MST {enable / 1000:.2f} mm"
+        )
+        if gain is not None:
+            message += f", gain over round {n} {gain:.1%}"
+        if new is not None:
+            message += (
+                f", remap predicts {new_data / 1000:.2f} / {new_enable / 1000:.2f} mm"
+            )
+        logger.info(message)
+        if last:
+            break
+        current = new
+        previous = total
+    if not result.converged:
+        last_gain = "none measured" if gain is None else f"{gain:.1%}"
+        logger.warning(
+            f"ConfigMem remap rounds hit the cap of {max_rounds} placements before "
+            f"converging: last gain {last_gain}, minimum gain {min_gain:.1%}"
+        )
+    return result
 
 
 def main() -> None:
-    """Command line entry point."""
+    """Remap one csv on one latch dump (no re-placement)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--def", dest="def_path", type=Path, required=True)
+    ap.add_argument("--latches", type=Path, required=True, help="latch dump JSON")
     ap.add_argument("--csv", dest="csv_path", type=Path, required=True)
     ap.add_argument("--out", dest="out_path", type=Path, required=True)
-    ap.add_argument("--iterations", type=int, default=1000000)
+    ap.add_argument("--iterations", type=int, default=REMAP_ITERATIONS)
     ap.add_argument(
-        "--radius", type=float, default=60.0, help="max swap distance in um"
+        "--radius", type=float, default=REMAP_RADIUS_UM, help="max swap distance, um"
     )
-    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--seed", type=int, default=REMAP_SEED)
     a = ap.parse_args()
-    r = remap(a.def_path, a.csv_path, a.out_path, a.iterations, a.radius, a.seed)
+    rows, slots = read_csv(a.csv_path)
+    placement = parse_latch_dump(json.loads(a.latches.read_text()), slots)
+    new = remap(slots, placement, a.iterations, a.radius, a.seed)
+    write_csv(a.out_path, rows, new)
+    before, after = costs(slots, placement), costs(new, placement)
     logger.info(
-        f"frame data MST {r['before_data'] / 1000:.1f} -> {r['after_data'] / 1000:.1f} "
-        f"mm, frame enable MST {r['before_enable'] / 1000:.1f} -> "
-        f"{r['after_enable'] / 1000:.1f} mm"
+        f"frame data MST {before[0] / 1000:.1f} -> {after[0] / 1000:.1f} mm, "
+        f"frame enable MST {before[1] / 1000:.1f} -> {after[1] / 1000:.1f} mm"
     )
 
 

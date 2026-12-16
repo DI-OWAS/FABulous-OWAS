@@ -31,6 +31,11 @@ from fabulous.fabric_generator.gds_generator.steps import (  # noqa: F401 (regis
     physical_opt,
 )
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import OptMode
+from fabulous.fabric_generator.gen_fabric.configmem_remap import (
+    REMAP_ITERATIONS,
+    REMAP_RADIUS_UM,
+    REMAP_SEED,
+)
 from fabulous.fabulous_settings import get_context
 
 configs = Classic.config_vars + [
@@ -40,6 +45,52 @@ configs = Classic.config_vars + [
         "When true, discards the provided DIE_AREA and sizes the tile from "
         "scratch instead of using it as the optimisation starting area.",
         default=False,
+    ),
+    Variable(
+        "FABULOUS_CONFIGMEM_REMAP",
+        bool,
+        "Choose the tile's frame-bit order (`<tile>_ConfigMem.csv`) from its placement "
+        "before the full flow: from FABulous's default order, alternate a run up to "
+        "global placement and a remap of the configuration bits to the frame slots, "
+        "then harden the measured order with the shortest frame wiring. The csv "
+        "becomes a build output, recorded in `final_views/configmem/`. Only with "
+        "FABULOUS_OPT_MODE no_opt and tiles with one ConfigMem.",
+        default=False,
+    ),
+    Variable(
+        "FABULOUS_CONFIGMEM_REMAP_ROUNDS",
+        int,
+        "Safety cap on the placements of the ConfigMem remap: "
+        "FABULOUS_CONFIGMEM_REMAP_MIN_GAIN stops the rounds, reaching the cap first "
+        "logs a warning and is recorded in `final_views/configmem/`.",
+        default=12,
+    ),
+    Variable(
+        "FABULOUS_CONFIGMEM_REMAP_MIN_GAIN",
+        Decimal,
+        "Stop the ConfigMem remap when a placement's measured frame data plus frame "
+        "enable spanning trees are shorter than the previous placement's by less "
+        "than this fraction.",
+        default=Decimal("0.02"),
+    ),
+    Variable(
+        "FABULOUS_CONFIGMEM_REMAP_ITERATIONS",
+        int,
+        "Random slot swaps tried per ConfigMem remap.",
+        default=REMAP_ITERATIONS,
+    ),
+    Variable(
+        "FABULOUS_CONFIGMEM_REMAP_RADIUS",
+        Decimal,
+        "Maximum distance between two latches swapped by the ConfigMem remap.",
+        default=Decimal(REMAP_RADIUS_UM),
+        units="µm",
+    ),
+    Variable(
+        "FABULOUS_CONFIGMEM_REMAP_SEED",
+        int,
+        "Random seed of the ConfigMem remap swaps.",
+        default=REMAP_SEED,
     ),
 ]
 
