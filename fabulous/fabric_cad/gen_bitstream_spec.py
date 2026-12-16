@@ -7,11 +7,14 @@ locations and is used during bitstream generation.
 
 import string
 from importlib.metadata import version
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from fabulous.fabric_definition.fabric import Fabric
+from fabulous.fabric_definition.supertile import SuperTile
+from fabulous.fabric_definition.tile import Tile
 from fabulous.fabric_generator.parser.parse_configmem import parseConfigMem
 from fabulous.fabulous_settings import get_context
 
@@ -21,6 +24,34 @@ if TYPE_CHECKING:
 
 # Row selects 1..30; 0 is never addressed and 31 (all ones) means "no row".
 MAX_FRAME_ROWS = 30
+
+
+def config_mem_csv_path(tile: Tile | SuperTile) -> Path:
+    """Return the `<tile>_ConfigMem.csv` the bitstream specification reads for `tile`.
+
+    Parameters
+    ----------
+    tile : Tile | SuperTile
+        The tile, or a supertile hardened as one macro.
+
+    Returns
+    -------
+    Path
+        The csv path, which need not exist.
+    """
+    if "fabric.csv" not in str(tile.tileDir):
+        return tile.tileDir.parent / f"{tile.name}_ConfigMem.csv"
+    # Backward compat: in the old fabric.csv-embedded layout the
+    # tile's real location comes from its switch-matrix file path.
+    matrix_file = tile.switch_matrix.matrix_file
+    if matrix_file.is_file():
+        return matrix_file.parent / f"{tile.name}_ConfigMem.csv"
+    path = get_context().proj_dir / "Tile" / tile.name / f"{tile.name}_ConfigMem.csv"
+    logger.warning(
+        f"MatrixDir for {tile.name} is not a valid file or directory. "
+        f"Assuming default path: {path}"
+    )
+    return path
 
 
 def border_rows_have_config_bits(fabric: Fabric) -> bool:
@@ -146,27 +177,7 @@ def generateBitstreamSpec(fabric: Fabric) -> dict[str, dict]:
         for x, tile in enumerate(row):
             if tile is None:
                 continue
-            if "fabric.csv" in str(tile.tileDir):
-                # Backward compat: in the old fabric.csv-embedded layout the
-                # tile's real location comes from its switch-matrix file path.
-                matrix_file = tile.switch_matrix.matrix_file
-                if matrix_file.is_file():
-                    configMemPath = matrix_file.parent / f"{tile.name}_ConfigMem.csv"
-                else:
-                    configMemPath = (
-                        get_context().proj_dir
-                        / "Tile"
-                        / tile.name
-                        / f"{tile.name}_ConfigMem.csv"
-                    )
-                    logger.warning(
-                        f"MatrixDir for {tile.name} is not a valid file or directory. "
-                        f"Assuming default path: {configMemPath}"
-                    )
-            else:
-                configMemPath = tile.tileDir.parent.joinpath(
-                    f"{tile.name}_ConfigMem.csv"
-                )
+            configMemPath = config_mem_csv_path(tile)
             logger.info(f"ConfigMemPath: {configMemPath}")
 
             if configMemPath.exists() and configMemPath.is_file():
