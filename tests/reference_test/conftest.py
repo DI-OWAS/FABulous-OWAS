@@ -8,10 +8,10 @@ import pytest
 from fabulous.fabulous_repl.helper import clone_git_repo
 from tests.reference_test.reference_projects_test import load_reference_projects_config
 
-# Last FABulous-demo-projects commit before the references were regenerated for
-# upstream's channel port order (#1130), which this fork has not picked up. Follow
-# the repo's main branch again once it has.
-REFERENCE_PROJECTS_COMMIT = "0ba52e443dded655270de8118da415f26fa6c2b0"
+# Last FABulous-demo-projects commit before the references that need the `upgrade`
+# test option (upstream #1185), which this fork has not picked up. Follow the
+# repo's main branch again once it has.
+REFERENCE_PROJECTS_COMMIT = "9e2b76ba1dc2b40b089542a725843bbe586158b0"
 
 
 # Session-level configuration storage
