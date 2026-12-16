@@ -351,6 +351,15 @@ class FABulousClockBufferRow(OdbpyStep):
             default=False,
         ),
         Variable(
+            "FABULOUS_CLOCK_BUFFER_AT_INPUT_PIN",
+            bool,
+            "Place each buffer next to the tile pin on its input net (row of that "
+            "pin, against its edge). For the fishbone row drivers: the buffer sits at "
+            "its row UserCLK input pin, so the pin net seen by the top-level clock "
+            "tree stays short. Excludes FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN.",
+            default=False,
+        ),
+        Variable(
             "FABULOUS_CLOCK_BUFFER_ROW_OFFSETS",
             list[int],
             "Row offsets from the strip row, used in turn for the moved buffers: "
@@ -386,10 +395,10 @@ class FABulousClockBufferRow(OdbpyStep):
         Variable(
             "FABULOUS_CLOCK_BUFFER_GAP_SITES",
             int,
-            "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN: free sites between the moved "
-            "buffer and the antenna diodes moved beside it. They are FIRM, so "
-            "detailed placement cannot shift them apart for DPL_CELL_PADDING (2 "
-            "sites each side -> 4).",
+            "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN or _AT_INPUT_PIN: free sites "
+            "between the moved buffer and the antenna diodes moved beside it. They are "
+            "FIRM, so detailed placement cannot shift them apart for DPL_CELL_PADDING "
+            "(2 sites each side -> 4).",
             default=4,
         ),
     ]
@@ -424,6 +433,9 @@ class FABulousClockBufferRow(OdbpyStep):
                 "--gap-sites",
                 str(self.config["FABULOUS_CLOCK_BUFFER_GAP_SITES"]),
             ]
+        if self.config["FABULOUS_CLOCK_BUFFER_AT_INPUT_PIN"]:
+            gap = str(self.config["FABULOUS_CLOCK_BUFFER_GAP_SITES"])
+            args += ["--at-input-pin", "--gap-sites", gap]
         return super().get_command() + args
 
 
