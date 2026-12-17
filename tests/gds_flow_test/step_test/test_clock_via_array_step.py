@@ -11,17 +11,22 @@ from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
 
 
 @pytest.mark.parametrize(
-    ("widen", "expected"),
-    [([], []), (["Metal2", "Metal4"], ["--widen", "Metal2", "--widen", "Metal4"])],
+    ("widen", "sweep", "expected"),
+    [
+        ([], [], []),
+        (["Metal2", "Metal4"], [], ["--widen", "Metal2", "--widen", "Metal4"]),
+        (["Metal4"], ["Metal2"], ["--widen", "Metal4", "--sweep", "Metal2"]),
+    ],
 )
 def test_get_command(
     mock_config: Config,
     mock_state: State,
     mocker: MockerFixture,
     widen: list[str],
+    sweep: list[str],
     expected: list[str],
 ) -> None:
-    """Ports, cut count and the layers to widen reach the script."""
+    """Ports, cut count and the layers to widen or sweep reach the script."""
     mocker.patch(
         "librelane.steps.odb.OdbpyStep.get_command",
         return_value=["python", "script.py"],
@@ -30,6 +35,7 @@ def test_get_command(
         FABULOUS_CLOCK_VIA_ARRAY_PORTS=["A_UserCLKo", "B_UserCLKo"],
         FABULOUS_CLOCK_VIA_ARRAY_CUTS=3,
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=widen,
+        FABULOUS_CLOCK_VIA_ARRAY_SWEEP=sweep,
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=True,
         FABULOUS_DRT_TOP_LAYER=None,
     )
@@ -61,6 +67,7 @@ def test_get_command_needs_ports(
         FABULOUS_CLOCK_VIA_ARRAY_PORTS=None,
         FABULOUS_CLOCK_VIA_ARRAY_CUTS=2,
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=[],
+        FABULOUS_CLOCK_VIA_ARRAY_SWEEP=[],
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=True,
         FABULOUS_DRT_TOP_LAYER=None,
     )
@@ -91,6 +98,7 @@ def test_get_command_needs_fixed_aware_routing(
         FABULOUS_CLOCK_VIA_ARRAY_PORTS=["A_UserCLKo"],
         FABULOUS_CLOCK_VIA_ARRAY_CUTS=2,
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=[],
+        FABULOUS_CLOCK_VIA_ARRAY_SWEEP=[],
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=repair,
         FABULOUS_DRT_TOP_LAYER=top,
     )

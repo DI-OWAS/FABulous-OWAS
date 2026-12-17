@@ -7,7 +7,9 @@ between them carry the full row current. This script replaces each via of the se
 nets with a block via of the PDK's via generation rule for that cut layer (`--cuts` cuts
 in a column, the enclosures of the rule). On the `--widen` layers it patches the nets'
 wires (RECT on the net's own regular wiring, so the stream-outs see them) to the width
-of the widest array pad on that layer.
+of the widest array pad on that layer. On the `--sweep` layers each wire segment is
+drawn as the array pad swept along it: a jog across a column is as wide as the column
+is long, so it carries the current of all cuts.
 
 A via on a pin (the buffer output) is moved to the nearest spot where the array's pad
 lies inside one of the pin's shapes (the router puts the cut on a track, off a finger's
@@ -257,6 +259,32 @@ def widen(p0: Point, p1: Point, half: int) -> Box:
     return (x0 - half - p1[0], y0 - half - p1[1], x1 + half - p1[0], y1 + half - p1[1])
 
 
+def sweep(p0: Point, p1: Point, half: Point) -> Box:
+    """Area a pad of half size `half` covers moving from `p0` to `p1`.
+
+    Parameters
+    ----------
+    p0 : Point
+        Segment start.
+    p1 : Point
+        Segment end.
+    half : Point
+        Half width and half height of the pad.
+
+    Returns
+    -------
+    Box
+        The swept box, absolute.
+    """
+    hx, hy = half
+    return (
+        min(p0[0], p1[0]) - hx,
+        min(p0[1], p1[1]) - hy,
+        max(p0[0], p1[0]) + hx,
+        max(p0[1], p1[1]) + hy,
+    )
+
+
 def notch_fill(a: Box, b: Box, spacing: int) -> Box | None:
     """Fill between two pads that face each other closer than `spacing`.
 
@@ -346,6 +374,8 @@ class Rewrite:
         Layer -> half width of the patches on it.
     rules : dict[str, LayerRule]
         Layer -> its width and spacing rule, for every layer an array lands on.
+    sweep_half : dict[str, Point] | None
+        Layer -> half size of the pad swept along its segments (no layer if None).
     """
 
     def __init__(
@@ -354,11 +384,13 @@ class Rewrite:
         centres: dict[int, Point],
         wide_half: dict[str, int],
         rules: dict[str, LayerRule],
+        sweep_half: dict[str, Point] | None = None,
     ) -> None:
         self.arrays = arrays
         self.centres = centres
         self.wide_half = wide_half
         self.rules = rules
+        self.sweep_half = sweep_half or {}
         self.pads: list[tuple[str, Box]] = []
         self.wires: list[tuple[str, Box]] = []
         self.calls: list[tuple] = []
@@ -414,7 +446,14 @@ class Rewrite:
 
     def _point(self, p: Point) -> None:
         self.calls.append(("addPoint", *p))
-        if self.last is not None and p != self.last:
+        if self.last is not None and p != self.last and self.layer in self.sweep_half:
+            box = sweep(self.last, p, self.sweep_half[self.layer])
+            self.calls.append(
+                ("addRect", box[0] - p[0], box[1] - p[1], box[2] - p[0], box[3] - p[1])
+            )
+            self.count["segments swept"] += 1
+            self.wires.append((self.layer, box))
+        elif self.last is not None and p != self.last:
             half = self.rules[self.layer].width // 2
             if self.layer in self.wide_half:
                 half = self.wide_half[self.layer]
@@ -646,6 +685,13 @@ def _encode(net, tech, calls: list[tuple], vias: dict) -> None:  # noqa: ANN001
     multiple=True,
     help="Layer whose wires of the nets are patched to the widest array pad on it.",
 )
+@click.option(
+    "--sweep",
+    "sweep_layers",
+    multiple=True,
+    help="Layer whose wire segments of the nets are drawn as the largest array pad on "
+    "it swept along them.",
+)
 @click.command()
 @click_odb
 def main(
@@ -653,6 +699,7 @@ def main(
     ports: tuple[str, ...],
     cuts: int,
     wide_layers: tuple[str, ...],
+    sweep_layers: tuple[str, ...],
 ) -> None:
     """Replace the vias of routed clock nets with multi-cut arrays."""
     block = reader.block
@@ -668,6 +715,16 @@ def main(
         if not pads:
             raise SystemExit(f"clock_via_array: no via array lands on --widen {layer}")
         wide_half[layer] = max(pads)
+    sweep_half = {}
+    for layer in sweep_layers:
+        if layer in wide_half:
+            raise SystemExit(f"clock_via_array: {layer} is both --widen and --sweep")
+        halves = [
+            a.pad_half(layer) for a in by_cut.values() if layer in (a.bottom, a.top)
+        ]
+        if not halves:
+            raise SystemExit(f"clock_via_array: no via array lands on --sweep {layer}")
+        sweep_half[layer] = (max(h[0] for h in halves), max(h[1] for h in halves))
     rules = {}
     for a in by_cut.values():
         for layer in (a.bottom, a.top):
@@ -702,7 +759,7 @@ def main(
             centres[i] = (
                 nearest_centre(p, a.pad_half(a.bottom), shapes) if on_pin else p
             )
-        rw = Rewrite(arrays, centres, wide_half, rules)
+        rw = Rewrite(arrays, centres, wide_half, rules, sweep_half)
         calls = rw.run(ops)
         vias = {a.name: _block_via(block, tech, a) for a in arrays.values()}
         _encode(net, tech, calls, vias)
