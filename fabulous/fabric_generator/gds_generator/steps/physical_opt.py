@@ -578,6 +578,15 @@ class FABulousClockViaArray(OdbpyStep):
             "on that layer.",
             default=[],
         ),
+        Variable(
+            "FABULOUS_CLOCK_VIA_ARRAY_SWEEP",
+            list[str],
+            "Layers on which each wire segment of the nets is drawn as the largest "
+            "via array pad on that layer swept along it (a jog between two cut "
+            "columns gets the column's length as width). Not a "
+            "FABULOUS_CLOCK_VIA_ARRAY_WIDEN layer.",
+            default=[],
+        ),
         *_DRT_WRAPPER_VARS,
     ]
 
@@ -586,7 +595,7 @@ class FABulousClockViaArray(OdbpyStep):
         return _script("clock_via_array.py")
 
     def get_command(self) -> list[str]:
-        """Pass ports, cut count and the layers to widen to the script."""
+        """Pass ports, cut count and the layers to widen or sweep to the script."""
         ports = self.config["FABULOUS_CLOCK_VIA_ARRAY_PORTS"]
         if not ports:
             raise ValueError(f"{self.id}: FABULOUS_CLOCK_VIA_ARRAY_PORTS is not set")
@@ -604,6 +613,8 @@ class FABulousClockViaArray(OdbpyStep):
             args += ["--port", port]
         for layer in self.config["FABULOUS_CLOCK_VIA_ARRAY_WIDEN"]:
             args += ["--widen", layer]
+        for layer in self.config["FABULOUS_CLOCK_VIA_ARRAY_SWEEP"]:
+            args += ["--sweep", layer]
         return super().get_command() + args
 
 

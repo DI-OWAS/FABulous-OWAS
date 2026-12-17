@@ -15,6 +15,7 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     jog,
     nearest_centre,
     notch_fill,
+    sweep,
     widen,
 )
 
@@ -114,6 +115,23 @@ def test_jog(a: tuple[int, int], b: tuple[int, int], expected: list) -> None:
 def test_widen_relative_to_end() -> None:
     """The patch is given relative to the segment's end point."""
     assert widen((100, 0), (100, 200), 310) == (-310, -510, 310, 310)
+
+
+@pytest.mark.parametrize(
+    ("p0", "p1", "expected"),
+    [
+        # across the column: as wide as the column is long
+        ((6720, 0), (7200, 0), (6620, -865, 7300, 865)),
+        ((7200, 0), (6720, 0), (6620, -865, 7300, 865)),
+        # along the column: pad width
+        ((7200, 0), (7200, 840), (7100, -865, 7300, 1705)),
+    ],
+)
+def test_sweep(
+    p0: tuple[int, int], p1: tuple[int, int], expected: tuple[int, int, int, int]
+) -> None:
+    """The swept box is the pad moved along the segment, absolute."""
+    assert sweep(p0, p1, (100, 865)) == expected
 
 
 def _stack_ops() -> list:
@@ -296,3 +314,41 @@ def test_rewrite_fills_notch_between_pad_and_wire(via1: ViaArray) -> None:
         ("addRect", 0, 0, 185, 485),
     ]
     assert rw.count["notches filled"] == 1
+
+
+def test_rewrite_sweeps_jog(via1: ViaArray) -> None:
+    """A swept Metal2 jog between two columns is column-wide and leaves no notch."""
+    via2 = ViaArray(
+        rule_name="via2Array",
+        bottom="Metal2",
+        cut="Via2",
+        top="Metal3",
+        cut_w=CUT,
+        cut_h=CUT,
+        pitch=PITCH,
+        enc_bottom=(5, 50),
+        enc_top=(5, 50),
+        cuts=2,
+    )
+    rules = RULES | {"Metal3": LayerRule(200, 210)}
+    ops = [
+        PathOp("Metal1"),
+        PointOp(6720, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal2"),
+        PointOp(6720, 0, None),
+        PointOp(7200, 0, None),
+        ViaOp("Via2_YX", "Metal2", "Metal3"),
+    ]
+    rw = Rewrite(
+        {"Via1_XY": via1, "Via2_YX": via2},
+        {2: (6815, 0), 6: (7200, 0)},
+        {},
+        rules,
+        {"Metal2": via1.pad_half("Metal2")},
+    )
+    calls = rw.run(ops)
+    # the router's 480 jog: pad (100 x 385 half) swept from x 6720 to 7200
+    assert ("addRect", -580, -385, 100, 385) in calls
+    assert rw.count["segments swept"] == 2
+    assert "notches filled" not in rw.count
