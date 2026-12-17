@@ -56,7 +56,7 @@ subs = {
     "OpenROAD.Resizer*": None,
     # It seems when we have no wires,
     # OpenRCX won't write a spef file
-    "OpenROAD.RCX": None,
+    "FABulous.RCX": None,
     # No IR drop without a spef
     "OpenROAD.IRDropReport": None,
 }
