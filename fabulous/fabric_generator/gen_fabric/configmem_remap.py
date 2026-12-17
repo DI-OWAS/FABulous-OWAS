@@ -76,8 +76,8 @@ class RemapResult:
         placement, the remap's prediction on that placement (None in the last
         round) and the measured gain over the previous round (None in round 1).
     converged : bool
-        True when a round's measured gain fell below the minimum gain, False when the
-        round cap ended the rounds first.
+        True when `patience` consecutive rounds measured a gain below the minimum
+        gain, False when the round cap ended the rounds first.
     """
 
     slots: dict[Slot, int]
@@ -406,6 +406,7 @@ def remap_rounds(
     iterations: int,
     radius: float,
     seed: int,
+    patience: int = 1,
 ) -> RemapResult:
     """Alternate placement and remap until the measured frame MST stops shrinking.
 
@@ -425,14 +426,17 @@ def remap_rounds(
         Safety cap on the number of placements. Reaching it before `min_gain` stops
         the rounds logs a warning.
     min_gain : float
-        Stop when a round's measured frame data plus enable MST is shorter than the
-        previous round's by less than this fraction.
+        A round's gain is low when its measured frame data plus enable MST is shorter
+        than the previous round's by less than this fraction.
     iterations : int
         Swaps tried per remap, see `remap`.
     radius : float
         Swap radius in um, see `remap`.
     seed : int
         Swap seed, see `remap`.
+    patience : int
+        Stop after this many consecutive rounds with a low gain. The default 1 stops
+        at the first one.
 
     Returns
     -------
@@ -442,14 +446,17 @@ def remap_rounds(
     Raises
     ------
     ValueError
-        If `max_rounds` is below 1.
+        If `max_rounds` or `patience` is below 1.
     """
     if max_rounds < 1:
         raise ValueError(f"max_rounds must be at least 1, got {max_rounds}")
+    if patience < 1:
+        raise ValueError(f"patience must be at least 1, got {patience}")
     result = RemapResult(slots=start)
     current = start
     best = None
     previous = None
+    low_gain_rounds = 0
     for n in range(max_rounds):
         placement = place(current)
         data, enable = costs(current, placement)
@@ -459,7 +466,11 @@ def remap_rounds(
             best = total
             result.slots = current
             result.chosen = n
-        result.converged = gain is not None and gain < min_gain
+        if gain is not None and gain < min_gain:
+            low_gain_rounds += 1
+        else:
+            low_gain_rounds = 0
+        result.converged = low_gain_rounds >= patience
         last = result.converged or n == max_rounds - 1
         new = None if last else remap(current, placement, iterations, radius, seed)
         new_data, new_enable = (None, None) if new is None else costs(new, placement)

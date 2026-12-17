@@ -190,6 +190,32 @@ def test_rounds_keep_the_better_measured_order(default_csv: Path) -> None:
     assert result.slots == slots
 
 
+@pytest.mark.parametrize("patience", [1, 2, 3])
+def test_rounds_stop_after_patience_low_gain_rounds(
+    default_csv: Path, patience: int
+) -> None:
+    """The rounds stop after `patience` consecutive low gains and keep the best."""
+    _, slots = read_csv(default_csv)
+    placement = parse_latch_dump(_dump(slots), slots)
+    result = remap_rounds(
+        slots, lambda _: placement, 12, 0.02, SWAPS, RADIUS, seed=1, patience=patience
+    )
+    low = [r["gain"] is not None and r["gain"] < 0.02 for r in result.rounds]
+    assert result.converged
+    assert low[-patience:] == [True] * patience
+    assert not all(low[-patience - 1 : -patience])
+    totals = [r["data"] + r["enable"] for r in result.rounds]
+    assert result.chosen == totals.index(min(totals))
+
+
+def test_rounds_refuse_patience_below_one(default_csv: Path) -> None:
+    """A patience below 1 is an error."""
+    _, slots = read_csv(default_csv)
+    placement = parse_latch_dump(_dump(slots), slots)
+    with pytest.raises(ValueError, match="patience"):
+        remap_rounds(slots, lambda _: placement, 3, 0.02, 100, RADIUS, 1, patience=0)
+
+
 def test_rounds_stop_at_the_limit(
     default_csv: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -364,6 +390,7 @@ def test_remap_report_records_convergence(
         "FABULOUS_OPT_MODE": OptMode.NO_OPT,
         "FABULOUS_CONFIGMEM_REMAP_ROUNDS": 12,
         "FABULOUS_CONFIGMEM_REMAP_MIN_GAIN": 0.02,
+        "FABULOUS_CONFIGMEM_REMAP_PATIENCE": 1,
         "FABULOUS_CONFIGMEM_REMAP_ITERATIONS": SWAPS,
         "FABULOUS_CONFIGMEM_REMAP_RADIUS": RADIUS,
         "FABULOUS_CONFIGMEM_REMAP_SEED": 1,
