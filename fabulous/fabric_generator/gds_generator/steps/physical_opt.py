@@ -24,6 +24,18 @@ from librelane.steps.odb import AddRoutingObstructions, OdbpyStep
 from librelane.steps.openroad import DetailedPlacement, DetailedRouting, OpenROADStep
 from librelane.steps.step import Step
 
+from fabulous.fabric_generator.gds_generator.steps.timed_detailed_routing import (
+    FABulousDetailedRoutingTimed,
+)
+
+# options that make FABulous.DetailedRoutingTimed use drt_routing_layers.tcl, which
+# keeps the nets tagged FIXED (clock strips, via arrays) through all routing rounds
+_DRT_WRAPPER_VARS = [
+    v
+    for v in FABulousDetailedRoutingTimed.config_vars
+    if v.name in ("FABULOUS_DRT_REPAIR_ROUTING_LAYERS", "FABULOUS_DRT_TOP_LAYER")
+]
+
 
 def _script(name: str) -> str:
     return str(resources.files("fabulous.fabric_generator.gds_generator.script") / name)
@@ -527,6 +539,72 @@ class FABulousClockFirstRouting(OpenROADStep):
         ports = self.config["FABULOUS_CLOCK_FIRST_PORTS"] or _clock_ports(self.config)
         env["FABULOUS_CLOCK_PORTS"] = " ".join(ports)
         return env
+
+
+@Step.factory.register()
+class FABulousClockViaArray(OdbpyStep):
+    """Replace the vias of routed clock nets with via arrays and widen their wires.
+
+    Fishbone clock: one via stack from the row driver's output pin to the TopMetal1
+    strip carries the whole row's clock current. Each via of the nets becomes a block
+    via of the PDK's via generation rule for its cut layer, and the nets are made FIXED
+    for the detailed routing. Insert after `FABulous.ClockFirstRouting`, which routes
+    these nets. The detailed routing must use drt_routing_layers.tcl
+    (FABULOUS_DRT_REPAIR_ROUTING_LAYERS or FABULOUS_DRT_TOP_LAYER), otherwise it
+    reroutes the nets with single cuts.
+    """
+
+    id = "FABulous.ClockViaArray"
+    name = "Clock Via Arrays"
+
+    config_vars = [
+        Variable(
+            "FABULOUS_CLOCK_VIA_ARRAY_PORTS",
+            list[str] | None,
+            "Ports whose nets get the via arrays (required when the step runs); "
+            "FABulous.ClockFirstRouting must route them (FABULOUS_CLOCK_FIRST_PORTS).",
+            default=None,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_VIA_ARRAY_CUTS",
+            int,
+            "Cuts per via, in a column.",
+            default=2,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_VIA_ARRAY_WIDEN",
+            list[str],
+            "Layers on which the nets' wires are patched to the widest via array pad "
+            "on that layer.",
+            default=[],
+        ),
+        *_DRT_WRAPPER_VARS,
+    ]
+
+    def get_script_path(self) -> str:
+        """Get the path to the via array script."""
+        return _script("clock_via_array.py")
+
+    def get_command(self) -> list[str]:
+        """Pass ports, cut count and the layers to widen to the script."""
+        ports = self.config["FABULOUS_CLOCK_VIA_ARRAY_PORTS"]
+        if not ports:
+            raise ValueError(f"{self.id}: FABULOUS_CLOCK_VIA_ARRAY_PORTS is not set")
+        if not (
+            self.config["FABULOUS_DRT_REPAIR_ROUTING_LAYERS"]
+            or self.config["FABULOUS_DRT_TOP_LAYER"]
+        ):
+            raise ValueError(
+                f"{self.id}: set FABULOUS_DRT_REPAIR_ROUTING_LAYERS (or "
+                "FABULOUS_DRT_TOP_LAYER), else the detailed routing does not keep the "
+                "nets FIXED and replaces the arrays with single cuts"
+            )
+        args = ["--cuts", str(self.config["FABULOUS_CLOCK_VIA_ARRAY_CUTS"])]
+        for port in ports:
+            args += ["--port", port]
+        for layer in self.config["FABULOUS_CLOCK_VIA_ARRAY_WIDEN"]:
+            args += ["--widen", layer]
+        return super().get_command() + args
 
 
 @Step.factory.register()
