@@ -219,6 +219,12 @@ class YosysJson:
     ----------
     path : Path
         Path to a HDL file.
+    top : str | None
+        Verilog top module to elaborate, see `YosysTool.convert_to_json`.
+    parameters : dict[str, int] | None
+        Verilog parameter values to set on `top`. Not supported for VHDL.
+    json_file : Path | None
+        Where to write the JSON netlist; next to `path` when `None`.
 
     Attributes
     ----------
@@ -238,7 +244,8 @@ class YosysJson:
     InvalidFileType
         If the file type is not .vhd, .vhdl, .v, or .sv.
     ValueError
-        If there is a miss match in the VHDL entity and the Yosys top module.
+        If there is a miss match in the VHDL entity and the Yosys top module,
+        or `top` or `parameters` is given for a VHDL file.
     """
 
     srcPath: Path
@@ -246,7 +253,13 @@ class YosysJson:
     modules: dict[str, YosysModule]
     models: dict
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        top: str | None = None,
+        parameters: dict[str, int] | None = None,
+        json_file: Path | None = None,
+    ) -> None:
         if not path.exists():
             raise FileNotFoundError(f"File {path} does not exist")
         if path.suffix not in {".vhd", ".vhdl", ".v", ".sv"}:
@@ -256,11 +269,14 @@ class YosysJson:
             )
 
         self.srcPath = path.absolute()
-        json_file = self.srcPath.with_suffix(".json")
+        if json_file is None:
+            json_file = self.srcPath.with_suffix(".json")
 
         # VHDL is elaborated to Verilog by GHDL first; Verilog/SystemVerilog is
         # read by Yosys directly.
         if self.srcPath.suffix in {".vhd", ".vhdl"}:
+            if top or parameters:
+                raise ValueError("top and parameters are not supported for VHDL.")
             verilog = GhdlTool.synthesize_to_verilog(
                 self.srcPath, get_context().models_pack
             )
@@ -268,7 +284,7 @@ class YosysJson:
             yosys_src.write_text(verilog)
         else:
             yosys_src = self.srcPath
-        YosysTool.convert_to_json(yosys_src, json_file)
+        YosysTool.convert_to_json(yosys_src, json_file, top, parameters)
         with json_file.open() as f:
             o = json.load(f)
         self.creator = o.get("creator", "")  # Use .get() for safety

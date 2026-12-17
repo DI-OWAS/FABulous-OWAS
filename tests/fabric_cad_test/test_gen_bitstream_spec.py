@@ -15,6 +15,7 @@ Three layers of coverage:
   hardware.
 """
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -35,7 +36,12 @@ from fabulous.fabric_generator.code_generator.code_generator_Verilog import (
 )
 from fabulous.fabric_generator.gen_fabric.gen_top_wrapper import generateTopWrapper
 from fabulous.fabulous_repl.fabulous_repl import FABulousREPL
-from tests.conftest import make_empty_tile, make_fabric_from_grid, run_cmd
+from tests.conftest import (
+    VERILOG_SOURCE_PATH,
+    make_empty_tile,
+    make_fabric_from_grid,
+    run_cmd,
+)
 
 
 def _fabric_from_bits(grid: list[list[int | None]]) -> Fabric:
@@ -204,6 +210,7 @@ def test_maximum_configured_rows_remain_supported(
     fabric.includeBorderRows = override
     fabric.frame_strobe_encoding = FrameStrobeEncoding(q=q, n=n)
     assert border_rows_have_config_bits(fabric) is expected
+    shutil.copy(VERILOG_SOURCE_PATH / "Fabric" / "eFPGA_Config.v", tmp_path)
     writer = VerilogCodeGenerator()
     writer.outFileName = tmp_path / "eFPGA_top.v"
     generateTopWrapper(writer, fabric)

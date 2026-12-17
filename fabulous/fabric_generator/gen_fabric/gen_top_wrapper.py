@@ -8,10 +8,12 @@ interfaces.
 
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fabulous.fabric_cad.gen_bitstream_spec import border_rows_have_config_bits
 from fabulous.fabric_definition.define import IO
 from fabulous.fabric_definition.fabric import Fabric
+from fabulous.fabric_definition.yosys_obj import YosysJson
 from fabulous.fabric_generator.code_generator.code_generator import CodeGenerator
 from fabulous.fabric_generator.code_generator.code_generator_Verilog import (
     VerilogCodeGenerator,
@@ -20,6 +22,141 @@ from fabulous.fabric_generator.code_generator.code_generator_VHDL import (
     VHDLCodeGenerator,
 )
 from fabulous.fabric_generator.gen_fabric.gen_fabric import iter_super_tile_anchors
+
+# eFPGA_Config outputs that drive the frame bus inside the top wrapper, mapped to
+# the wrapper signal they connect to. Every other eFPGA_Config port is passed
+# through to a top-level port of the same name.
+CONFIG_FRAME_BUS_PORTS = {
+    "ConfigWriteData": "LocalWriteData",
+    "ConfigWriteStrobe": "LocalWriteStrobe",
+    "FrameAddressRegister": "FrameAddressRegister",
+    "LongFrameStrobe": "LongFrameStrobe",
+    "RowSelect": "RowSelect",
+}
+
+# The stock eFPGA_Config interface, in the order the wrapper has always declared
+# it. Ports still present keep this order so positional instances of the
+# wrapper stay valid; ports a project adds follow in declaration order.
+# shortcut: VHDL fabrics always get this interface, derive it from
+# eFPGA_Config.vhdl like the Verilog path once a VHDL project changes it.
+LEGACY_CONFIG_PORTS = [
+    ("CLK", IO.INPUT, 1),
+    ("resetn", IO.INPUT, 1),
+    ("SelfWriteStrobe", IO.INPUT, 1),
+    ("SelfWriteData", IO.INPUT, 32),
+    ("Rx", IO.INPUT, 1),
+    ("ComActive", IO.OUTPUT, 1),
+    ("ReceiveLED", IO.OUTPUT, 1),
+    ("s_clk", IO.INPUT, 1),
+    ("s_data", IO.INPUT, 1),
+]
+
+# Parameters and signals the wrapper declares itself, which a config port must
+# not reuse. Keep in step with the declarations in generateTopWrapper.
+WRAPPER_NAMES = {
+    "include_eFPGA",
+    "NumberOfRows",
+    "NumberOfCols",
+    "FrameBitsPerRow",
+    "MaxFramesPerCol",
+    "desync_flag",
+    "FrameSelectWidth",
+    "RowSelectWidth",
+    "FrameRegister",
+    "FrameSelect",
+    "FrameData",
+    "LocalWriteData",
+    "LocalWriteStrobe",
+    "RAM2FAB_D_I",
+    "FAB2RAM_D_O",
+    "FAB2RAM_A_O",
+    "FAB2RAM_C_O",
+}
+
+
+def read_config_ports(
+    config_file: Path, params: dict[str, int]
+) -> list[tuple[str, IO, int]]:
+    """Read the top-level ports of the project's `eFPGA_Config` module.
+
+    The module is elaborated with the parameters the wrapper instantiates it
+    with, so parameter-dependent port widths match the instance. The frame-bus
+    outputs in `CONFIG_FRAME_BUS_PORTS` are checked for and left out, as they
+    stay inside the top wrapper.
+
+    Parameters
+    ----------
+    config_file : Path
+        The Verilog file that defines `eFPGA_Config`.
+    params : dict[str, int]
+        Parameter values the wrapper passes to the `eFPGA_Config` instance;
+        `FrameBitsPerRow` and `RowSelectWidth` also set the frame-bus widths.
+
+    Returns
+    -------
+    list[tuple[str, IO, int]]
+        Name, direction and width of every port to expose: the stock ports in
+        `LEGACY_CONFIG_PORTS` order, then the others in declaration order.
+
+    Raises
+    ------
+    FileNotFoundError
+        If `config_file` does not exist.
+    ValueError
+        If a frame-bus output or the 1-bit `CLK` input is missing or has the
+        wrong direction or width, or a port is inout, signed, not a plain
+        `[N-1:0]` vector, an escaped identifier or named like a wrapper
+        parameter or signal.
+    """
+    # The netlist is only inspected, keep it out of the project directory.
+    with TemporaryDirectory() as tmp:
+        modules = YosysJson(
+            config_file,
+            top="eFPGA_Config",
+            parameters=params,
+            json_file=Path(tmp) / "eFPGA_Config.json",
+        ).modules
+    ports = modules["eFPGA_Config"].ports
+    # Width each frame-bus output must have to match the wrapper signal it drives.
+    frame_bus_widths = {
+        "ConfigWriteData": 32,
+        "ConfigWriteStrobe": 1,
+        "FrameAddressRegister": params["FrameBitsPerRow"],
+        "LongFrameStrobe": 1,
+        "RowSelect": params["RowSelectWidth"],
+    }
+    for name, width in frame_bus_widths.items():
+        port = ports.get(name)
+        if port is None or port.direction != "output" or len(port.bits) != width:
+            raise ValueError(
+                f"eFPGA_Config in {config_file} needs a {width}-bit {name} output."
+            )
+    clk = ports.get("CLK")
+    if clk is None or clk.direction != "input" or len(clk.bits) != 1:
+        raise ValueError(f"eFPGA_Config in {config_file} needs a 1-bit CLK input.")
+    result = []
+    for name, port in ports.items():
+        if name in CONFIG_FRAME_BUS_PORTS:
+            continue
+        if name in WRAPPER_NAMES:
+            raise ValueError(
+                f"eFPGA_Config port {name} clashes with a top wrapper name."
+            )
+        # The wrapper re-declares each port as a plain unsigned [N-1:0] vector.
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", name):
+            raise ValueError(f"eFPGA_Config port {name} needs a simple identifier.")
+        if port.direction == "inout":
+            raise ValueError(f"eFPGA_Config port {name} is inout, not supported.")
+        if port.signed or port.offset or port.upto:
+            raise ValueError(
+                f"eFPGA_Config port {name} must be an unsigned [N-1:0] vector."
+            )
+        result.append((name, IO[port.direction.upper()], len(port.bits)))
+    legacy_order = [name for name, _io, _width in LEGACY_CONFIG_PORTS]
+    result.sort(
+        key=lambda p: legacy_order.index(p[0]) if p[0] in legacy_order else 1000
+    )
+    return result
 
 
 def generateTopWrapper(writer: CodeGenerator, fabric: Fabric) -> None:
@@ -130,6 +267,23 @@ def generateTopWrapper(writer: CodeGenerator, fabric: Fabric) -> None:
     interiorRows = fabric.numberOfRows - 2
     numberOfRows = fabric.numberOfRows if includeBorderRows else interiorRows
     numberOfColumns = fabric.numberOfColumns
+    # Resolve the config ports before anything is written, so a rejected config
+    # module leaves the writer empty.
+    if isinstance(writer, VHDLCodeGenerator):
+        configPorts = LEGACY_CONFIG_PORTS
+    else:
+        configPorts = read_config_ports(
+            Path(writer.outFileName).parent / "eFPGA_Config.v",
+            {
+                "RowSelectWidth": fabric.rowSelectWidth,
+                "NumberOfRows": numberOfRows,
+                "desync_flag": fabric.desync_flag,
+                "FrameBitsPerRow": fabric.frameBitsPerRow,
+            },
+        )
+    clashes = sorted({name for name, _io, _width in configPorts} & portGroups.keys())
+    if clashes:
+        raise ValueError(f"eFPGA_Config ports {clashes} clash with fabric IO ports.")
     writer.addHeader(f"{fabric.name}_top")
     writer.addParameterStart(indentLevel=1)
     writer.addParameter("include_eFPGA", "integer", 1, indentLevel=2)
@@ -159,22 +313,17 @@ def generateTopWrapper(writer: CodeGenerator, fabric: Fabric) -> None:
             continue
         writer.addPortVector(name, group[0], len(group[1]) - 1, indentLevel=2)
     writer.addComment("Config related ports", onNewLine=True, indentLevel=2)
-    writer.addPortScalar("CLK", IO.INPUT, indentLevel=2)
-    writer.addPortScalar("resetn", IO.INPUT, indentLevel=2)
-    writer.addPortScalar("SelfWriteStrobe", IO.INPUT, indentLevel=2)
-    writer.addPortVector(
-        "SelfWriteData", IO.INPUT, fabric.frameBitsPerRow - 1, indentLevel=2
-    )
-    writer.addPortScalar("Rx", IO.INPUT, indentLevel=2)
-    writer.addPortScalar("ComActive", IO.OUTPUT, indentLevel=2)
-    writer.addPortScalar("ReceiveLED", IO.OUTPUT, indentLevel=2)
-    writer.addPortScalar("s_clk", IO.INPUT, indentLevel=2)
-    writer.addPortScalar("s_data", IO.INPUT, indentLevel=2)
+    for name, io, width in configPorts:
+        if width == 1:
+            writer.addPortScalar(name, io, indentLevel=2)
+        else:
+            writer.addPortVector(name, io, width - 1, indentLevel=2)
     writer.addPortEnd()
     writer.addHeaderEnd(f"{fabric.name}_top")
     writer.addDesignDescriptionStart(f"{fabric.name}_top")
 
-    # all the wires/connection with in the design
+    # all the wires/connection with in the design; a new signal declared here
+    # must also go into WRAPPER_NAMES
     if "RAM2FAB_D_I" in portGroups and fabric.numberOfBRAMs > 0:
         writer.addComment("BlockRAM ports", onNewLine=True)
         writer.addNewLine()
@@ -234,22 +383,8 @@ def generateTopWrapper(writer: CodeGenerator, fabric: Fabric) -> None:
     writer.addInstantiation(
         compName="eFPGA_Config",
         compInsName="eFPGA_Config_inst",
-        portsPairs=[
-            ("CLK", "CLK"),
-            ("resetn", "resetn"),
-            ("Rx", "Rx"),
-            ("ComActive", "ComActive"),
-            ("ReceiveLED", "ReceiveLED"),
-            ("s_clk", "s_clk"),
-            ("s_data", "s_data"),
-            ("SelfWriteData", "SelfWriteData"),
-            ("SelfWriteStrobe", "SelfWriteStrobe"),
-            ("ConfigWriteData", "LocalWriteData"),
-            ("ConfigWriteStrobe", "LocalWriteStrobe"),
-            ("FrameAddressRegister", "FrameAddressRegister"),
-            ("LongFrameStrobe", "LongFrameStrobe"),
-            ("RowSelect", "RowSelect"),
-        ],
+        portsPairs=[(name, name) for name, _io, _width in configPorts]
+        + list(CONFIG_FRAME_BUS_PORTS.items()),
         paramPairs=[
             ("RowSelectWidth", "RowSelectWidth"),
             ("NumberOfRows", "NumberOfRows"),

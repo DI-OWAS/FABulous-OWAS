@@ -418,9 +418,9 @@ def test_run_fab_sv_extension(
     """
     monkeypatch.setenv("FAB_PROJ_DIR", str(project))
 
-    # Convert .v BEL files to .sv
+    # Convert .v BEL files to .sv; Fabric/ stays Verilog-only
     for v_file in project.rglob("*.v"):
-        if "models_pack" not in v_file.name:
+        if "models_pack" not in v_file.name and "Fabric" not in v_file.parts:
             sv_file = v_file.with_suffix(".sv")
             v_file.rename(sv_file)
 
