@@ -15,7 +15,9 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     jog,
     nearest_centre,
     notch_fill,
+    overlaps,
     sweep,
+    touches,
     widen,
 )
 
@@ -352,3 +354,106 @@ def test_rewrite_sweeps_jog(via1: ViaArray) -> None:
     assert ("addRect", -580, -385, 100, 385) in calls
     assert rw.count["segments swept"] == 2
     assert "notches filled" not in rw.count
+
+
+def _via2() -> ViaArray:
+    """Two-cut column of a via generation rule from Metal2 to Metal3."""
+    return ViaArray(
+        rule_name="via2Array",
+        bottom="Metal2",
+        cut="Via2",
+        top="Metal3",
+        cut_w=CUT,
+        cut_h=CUT,
+        pitch=PITCH,
+        enc_bottom=(5, 50),
+        enc_top=(5, 50),
+        cuts=2,
+    )
+
+
+def test_rewrite_hull_joins_offset_columns(via1: ViaArray) -> None:
+    """A Via2 column above the Via1 column gets one Metal2 box over both pads."""
+    rules = RULES | {"Metal3": LayerRule(200, 210)}
+    ops = [
+        PathOp("Metal1"),
+        PointOp(6720, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal2"),
+        PointOp(6720, 0, None),
+        PointOp(7200, 0, None),
+        PointOp(7200, 840, None),
+        ViaOp("Via2_YX", "Metal2", "Metal3"),
+    ]
+    rw = Rewrite(
+        {"Via1_XY": via1, "Via2_YX": _via2()},
+        {2: (6815, 0), 7: (7200, 840)},
+        {},
+        rules,
+        {"Metal2": via1.pad_half("Metal2")},
+        {"Metal2"},
+    )
+    calls = rw.run(ops)
+    # jog swept from x 6620, Via2 pad up to y 840 + 385
+    assert ("addPoint", 6620, -385) in calls
+    assert ("addRect", 0, 0, 680, 1610) in calls
+    assert rw.count["hulls drawn"] == 1
+    # the hull is handed to the foreign-shape check in absolute coordinates
+    assert rw.hulls == [("Metal2", (6620, -385, 7300, 1225))]
+
+
+def test_rewrite_hull_skips_stacked_columns(via1: ViaArray) -> None:
+    """Stacked columns: the pad already is the bounding box, nothing is added."""
+    rules = RULES | {"Metal3": LayerRule(200, 210)}
+    ops = [
+        PathOp("Metal1"),
+        PointOp(7200, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        ViaOp("Via2_YX", "Metal2", "Metal3"),
+    ]
+    rw = Rewrite(
+        {"Via1_XY": via1, "Via2_YX": _via2()},
+        {2: (7200, 0), 3: (7200, 0)},
+        {},
+        rules,
+        None,
+        {"Metal2"},
+    )
+    rw.run(ops)
+    assert "hulls drawn" not in rw.count
+
+
+def test_rewrite_hull_rejects_separate_groups(via1: ViaArray) -> None:
+    """Metal2 shapes that do not touch would give a box over foreign space: stop."""
+    rules = RULES | {"Metal3": LayerRule(200, 210)}
+    ops = [
+        PathOp("Metal1"),
+        PointOp(0, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal1"),
+        PointOp(50000, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+    ]
+    rw = Rewrite(
+        {"Via1_XY": via1}, {2: (0, 0), 5: (50000, 0)}, {}, rules, None, {"Metal2"}
+    )
+    with pytest.raises(SystemExit, match="not one group"):
+        rw.run(ops)
+
+
+@pytest.mark.parametrize(
+    ("b", "touch", "overlap"),
+    [
+        ((50, 50, 150, 150), True, True),  # shared area
+        ((100, 0, 200, 100), True, False),  # common edge only
+        ((100, 100, 200, 200), True, False),  # common corner only
+        ((101, 0, 200, 100), False, False),  # apart
+    ],
+)
+def test_touches_and_overlaps(
+    b: tuple[int, int, int, int], touch: bool, overlap: bool
+) -> None:
+    """Touching joins hull shapes; only shared area is a foreign-shape conflict."""
+    a = (0, 0, 100, 100)
+    assert touches(a, b) is touch
+    assert overlaps(a, b) is overlap
