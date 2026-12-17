@@ -74,6 +74,14 @@ configs = Classic.config_vars + [
         default=Decimal("0.02"),
     ),
     Variable(
+        "FABULOUS_CONFIGMEM_REMAP_PATIENCE",
+        int,
+        "Consecutive placements whose gain is below FABULOUS_CONFIGMEM_REMAP_MIN_GAIN "
+        "before the ConfigMem remap stops. The measured order with the shortest frame "
+        "wiring of all placements is kept.",
+        default=1,
+    ),
+    Variable(
         "FABULOUS_CONFIGMEM_REMAP_ITERATIONS",
         int,
         "Random slot swaps tried per ConfigMem remap.",
