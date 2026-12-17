@@ -35,7 +35,9 @@ module ConfigFSM #(
     reg old_frame_strobe;
 
     assign fsm_state_o = state;
-    assign cfg_ready_o = (state != WAIT_STROBE);
+    // Not ready on an fsm_reset edge either: that cycle takes the reset branch and
+    // drops write_data, e.g. the first AXI word after the UART hands the bus back.
+    assign cfg_ready_o = (state != WAIT_STROBE) && (old_reset == fsm_reset);
 
     always @(posedge CLK, negedge reset_n) begin : P_FSM
         if (!reset_n) begin

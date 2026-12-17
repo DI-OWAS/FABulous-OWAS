@@ -16,8 +16,10 @@ parallel port, rather than shifted in bit-serially. This is the main configurati
   configuration FSM stalls for 3 clock cycles while the frame is written.
   `SelfWriteReady` is low during the stall and a strobe in that time is dropped,
   so a writer faster than one word every 4 cycles must wait for `SelfWriteReady`.
-- **Priority:** a UART transfer takes the port over; parallel writes during it are
-  ignored.
+- **Priority:** a UART transfer preempts the port; parallel writes during it are
+  ignored. `SelfWriteReady` stays high meanwhile so a bus master is never
+  stalled for a whole UART upload; check `UartCfgInProgress` before starting a
+  parallel transfer and `AxiConfigured`/`LastCfgSrc` after it.
 
 ## Configuration Adapters
 
