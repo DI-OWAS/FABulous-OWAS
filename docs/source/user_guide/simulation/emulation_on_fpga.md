@@ -108,21 +108,20 @@ the clocking wizard reports `locked`, so the fabric is not clocked before its
 PLL is stable.
 
 **Configuration link:** The board's UART receive line drives the fabric's `Rx`
-port through `eFPGA_Config`, and the fabric's `ReceiveLED` is brought out to a board LED.
-If it will be solid on during the bitstream transmission and blink when there is no transmission,
-so you can see if the config logic receives a bitstream. This is useful for debugging something
-like a baud rate mismatch.
+port through `eFPGA_Config`, and the fabric's `CfgInProgressLED` is brought out to a board LED.
+It is on while a bitstream is received, and `UartConfigured` shows that a transfer completed,
+so you can see if the config logic receives a bitstream. The UART detects the baud rate from
+the bitstream header, so a rate mismatch between `board.py` and the fabric is not an issue.
 
 The relevant configuration ports exposed by `eFPGA_Config` are:
 
 | Port             | Direction | Role                                                               |
 |------------------|-----------|--------------------------------------------------------------------|
-| `Rx`             | in        | UART serial input — this is what `board.py` drives                 |
-| `s_clk`/`s_data` | in        | Bit-bang serial config (unused in the UART flow)                   |
-| `ReceiveLED`     | out       | On while configuration data is being received, blinking otherwise  |
-| `ComActive`      | out       | High while a configuration transfer is in progress                 |
+| `Rx`               | in        | UART serial input — this is what `board.py` drives                 |
+| `CfgInProgressLED` | out       | High while a configuration transfer is in progress                 |
+| `UartConfigured`   | out       | Set once a UART transfer completed, cleared by `UartCfgClr`        |
 
-The fabric prioritizes configuration sources as **UART > bit-bang > parallel**,
+The fabric prioritizes configuration sources as **UART > parallel**,
 so wiring only `Rx` is sufficient for this flow.
 
 **User I/O:** The fabric's user I/O buses (`I_top` / `O_top` in the demo, sized

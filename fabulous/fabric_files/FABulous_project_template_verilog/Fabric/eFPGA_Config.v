@@ -1,99 +1,115 @@
 `default_nettype none
 
 module eFPGA_Config #(
-    parameter integer NumberOfRows = 16,
-    parameter integer RowSelectWidth = 5,
+    parameter integer NumberOfRows    = 16,
+    parameter integer RowSelectWidth  = 5,
     parameter integer FrameBitsPerRow = 32,
-    parameter integer desync_flag = 20
+    parameter integer desync_flag     = 20
 ) (
-    input wire CLK,
-    input wire resetn,
-    // UART configuration port
-    input wire Rx,
-    output wire ComActive,
-    output wire ReceiveLED,
-    // BitBang configuration port
-    input wire s_clk,
-    input wire s_data,
-    // Parallel configuration port
-    input wire [31:0] SelfWriteData,
-    input wire SelfWriteStrobe,
-    output wire [31:0] ConfigWriteData,
-    output wire ConfigWriteStrobe,
+    input  wire                       CLK,
+    input  wire                       resetn,
+    // External UART configuration port
+    input  wire                       Rx,
+    // Parallel AXI configuration port
+    input  wire [31:0]                SelfWriteData,
+    input  wire                       SelfWriteStrobe,
+    output wire                       SelfWriteReady,
+    // Clear strobes from Manager (GLOBAL_CLR)
+    input  wire                       AxiCfgClr,
+    input  wire                       UartCfgClr,
+    // Configuration activity & completion status outputs
+    output wire                       CfgInProgressLED,
+    output wire                       AxiCfgInProgress,
+    output wire                       UartCfgInProgress,
+    output reg                        AxiConfigured,
+    output reg                        UartConfigured,
+    output reg                        LastCfgSrc,
+    output wire [1:0]                 CfgFsmState,
+    // Internal fabric frame bus outputs
+    output wire [31:0]                ConfigWriteData,
+    output wire                       ConfigWriteStrobe,
     output wire [FrameBitsPerRow-1:0] FrameAddressRegister,
-    output wire LongFrameStrobe,
-    output wire [RowSelectWidth-1:0] RowSelect
+    output wire                       LongFrameStrobe,
+    output wire [RowSelectWidth-1:0]  RowSelect
 );
 
-    wire [7:0] Command;
+    wire [7:0]  Command;
     wire [31:0] UART_WriteData;
-    wire UART_WriteStrobe;
-    wire [31:0] UART_WriteData_Mux;
-    wire UART_WriteStrobe_Mux;
-    wire UART_ComActive;
-    wire UART_LED;
+    wire        UART_WriteStrobe;
+    wire        UART_ComActive;
+    wire        fsm_reset;
+    wire        cfg_done_pulse;
 
-    wire [31:0] BitBangWriteData;
-    wire BitBangWriteStrobe;
-    wire [31:0] BitBangWriteData_Mux;
-    wire BitBangWriteStrobe_Mux;
-    wire BitBangActive;
-
-    wire fsm_reset;
+    reg         active_src_is_uart_q;
 
     config_UART INST_config_UART (
-        .CLK(CLK),
-        .reset_n(resetn),
-        .Rx(Rx),
-        .WriteData(UART_WriteData),
-        .ComActive(UART_ComActive),
-        .WriteStrobe(UART_WriteStrobe),
-        .Command(Command),
-        .ReceiveLED(UART_LED)
+        .CLK          (CLK),
+        .reset_n      (resetn),
+        .Rx           (Rx),
+        .CfgDonePulse (cfg_done_pulse),
+        .WriteData    (UART_WriteData),
+        .ComActive    (UART_ComActive),
+        .WriteStrobe  (UART_WriteStrobe),
+        .Command      (Command)
     );
 
-    // BitBang
-    bitbang inst_bit_bang (
-        .s_clk(s_clk),
-        .s_data(s_data),
-        .strobe(BitBangWriteStrobe),
-        .data(BitBangWriteData),
-        .active(BitBangActive),
-        .clk(CLK),
-        .reset_n(resetn)
-    );
-
-    // Configuration port priority (highest to lowest): UART > BitBang > Parallel
-
-    assign BitBangWriteData_Mux = BitBangActive ? BitBangWriteData : SelfWriteData;
-    assign BitBangWriteStrobe_Mux = BitBangActive ? BitBangWriteStrobe : SelfWriteStrobe;
-
-    assign UART_WriteData_Mux = UART_ComActive ? UART_WriteData : BitBangWriteData_Mux;
-    assign UART_WriteStrobe_Mux = UART_ComActive ? UART_WriteStrobe : BitBangWriteStrobe_Mux;
-
-    assign ConfigWriteData = UART_WriteData_Mux;
-    assign ConfigWriteStrobe = UART_WriteStrobe_Mux;
-
-    assign fsm_reset = UART_ComActive || BitBangActive;
-
-    assign ComActive = UART_ComActive;
-    assign ReceiveLED = UART_LED ^ BitBangWriteStrobe;
+    // Configuration port priority: External UART > Parallel AXI
+    assign ConfigWriteData   = UART_ComActive ? UART_WriteData   : SelfWriteData;
+    assign ConfigWriteStrobe = UART_ComActive ? UART_WriteStrobe : SelfWriteStrobe;
+    assign fsm_reset         = UART_ComActive;
 
     ConfigFSM #(
-        .NumberOfRows(NumberOfRows),
-        .RowSelectWidth(RowSelectWidth),
-        .FrameBitsPerRow(FrameBitsPerRow),
-        .desync_flag(desync_flag)
+        .NumberOfRows    (NumberOfRows),
+        .RowSelectWidth  (RowSelectWidth),
+        .FrameBitsPerRow (FrameBitsPerRow),
+        .desync_flag     (desync_flag)
     ) ConfigFSM_inst (
-        .CLK(CLK),
-        .reset_n(resetn),
-        .write_data(UART_WriteData_Mux),
-        .write_strobe(UART_WriteStrobe_Mux),
-        .fsm_reset(fsm_reset),
-        .frame_address_register(FrameAddressRegister),
-        .long_frame_strobe(LongFrameStrobe),
-        .row_select(RowSelect)
+        .CLK                    (CLK),
+        .reset_n                (resetn),
+        .write_data             (ConfigWriteData),
+        .write_strobe           (ConfigWriteStrobe),
+        .fsm_reset              (fsm_reset),
+        .frame_address_register (FrameAddressRegister),
+        .long_frame_strobe      (LongFrameStrobe),
+        .row_select             (RowSelect),
+        .fsm_state_o            (CfgFsmState),
+        .cfg_done_pulse_o       (cfg_done_pulse),
+        .cfg_ready_o            (SelfWriteReady)
     );
+
+    always @(posedge CLK, negedge resetn) begin : P_CfgStatus
+        if (!resetn) begin
+            active_src_is_uart_q <= 1'b0;
+            AxiConfigured        <= 1'b0;
+            UartConfigured       <= 1'b0;
+            LastCfgSrc           <= 1'b0;
+        end else begin
+            if (UART_ComActive) begin
+                active_src_is_uart_q <= 1'b1;
+            end else if ((CfgFsmState == 2'd0) && !LongFrameStrobe && SelfWriteStrobe) begin
+                active_src_is_uart_q <= 1'b0;
+            end
+
+            if (cfg_done_pulse && !active_src_is_uart_q) begin
+                AxiConfigured <= 1'b1;
+                LastCfgSrc    <= 1'b0;
+            end else if (AxiCfgClr) begin
+                AxiConfigured <= 1'b0;
+            end
+
+            if (cfg_done_pulse && active_src_is_uart_q) begin
+                UartConfigured <= 1'b1;
+                LastCfgSrc     <= 1'b1;
+            end else if (UartCfgClr) begin
+                UartConfigured <= 1'b0;
+            end
+        end
+    end
+
+    wire fsm_active          = (CfgFsmState != 2'd0) || LongFrameStrobe || cfg_done_pulse;
+    assign AxiCfgInProgress  = (!UART_ComActive) && ((fsm_active && !active_src_is_uart_q) || SelfWriteStrobe);
+    assign UartCfgInProgress = UART_ComActive || (fsm_active && active_src_is_uart_q);
+    assign CfgInProgressLED  = AxiCfgInProgress || UartCfgInProgress;
 
 endmodule
 `resetall

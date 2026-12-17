@@ -13,10 +13,6 @@ module sequential_16bit_en_tb ();
     reg         self_write_strobe   = 1'b0 ;
     reg  [31:0] self_write_data     = 32'b0;
     reg         rx                  = 1'b1 ;
-    wire        com_active                 ;
-    wire        receive_led                ;
-    reg         s_clk               = 1'b0 ;
-    reg         s_data              = 1'b0 ;
     reg         config_done         = 1'b0 ;
 
     // Instantiate both the fabric and the reference DUT
@@ -31,10 +27,8 @@ module sequential_16bit_en_tb ();
         .SelfWriteStrobe(self_write_strobe),
         .SelfWriteData  (self_write_data  ),
         .Rx             (rx             ),
-        .ComActive      (com_active      ),
-        .ReceiveLED     (receive_led     ),
-        .s_clk          (s_clk          ),
-        .s_data         (s_data         )
+        .AxiCfgClr      (1'b0           ),
+        .UartCfgClr     (1'b0           )
     );
 
 
