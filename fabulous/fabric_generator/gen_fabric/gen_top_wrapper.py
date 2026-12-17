@@ -100,8 +100,6 @@ def read_config_ports(
 
     Raises
     ------
-    FileNotFoundError
-        If `config_file` does not exist.
     ValueError
         If a frame-bus output or the 1-bit `CLK` input is missing or has the
         wrong direction or width, or a port is inout, signed, not a plain
