@@ -119,6 +119,7 @@ def run_remap_rounds(
     settings = {
         "max_rounds": config["FABULOUS_CONFIGMEM_REMAP_ROUNDS"],
         "min_gain": float(config["FABULOUS_CONFIGMEM_REMAP_MIN_GAIN"]),
+        "patience": config["FABULOUS_CONFIGMEM_REMAP_PATIENCE"],
         "iterations": config["FABULOUS_CONFIGMEM_REMAP_ITERATIONS"],
         "radius": float(config["FABULOUS_CONFIGMEM_REMAP_RADIUS"]),
         "seed": config["FABULOUS_CONFIGMEM_REMAP_SEED"],
@@ -151,6 +152,7 @@ def run_remap_rounds(
         place,
         max_rounds=settings["max_rounds"],
         min_gain=settings["min_gain"],
+        patience=settings["patience"],
         iterations=settings["iterations"],
         radius=settings["radius"],
         seed=settings["seed"],
