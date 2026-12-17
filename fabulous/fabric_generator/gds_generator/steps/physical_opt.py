@@ -506,6 +506,15 @@ class FABulousClockFirstRouting(OpenROADStep):
             default=True,
         ),
         _CLOCK_STRIP_KEEPOUT,
+        Variable(
+            "FABULOUS_CLOCK_FIRST_PORTS",
+            list[str] | None,
+            "Ports whose nets this step routes; default: CLOCK_PORT. The west IO "
+            "supertiles with the row driver at the input pin list their UserCLKo "
+            "ports: the driver output net then runs on the clock max layer between "
+            "the fenced buffer and pin columns.",
+            default=None,
+        ),
     ]
 
     def get_script_path(self) -> str:
@@ -515,7 +524,8 @@ class FABulousClockFirstRouting(OpenROADStep):
     def prepare_env(self, env: dict, state: object) -> dict:
         """Pass the clock ports to the script."""
         env = super().prepare_env(env, state)
-        env["FABULOUS_CLOCK_PORTS"] = " ".join(_clock_ports(self.config))
+        ports = self.config["FABULOUS_CLOCK_FIRST_PORTS"] or _clock_ports(self.config)
+        env["FABULOUS_CLOCK_PORTS"] = " ".join(ports)
         return env
 
 
