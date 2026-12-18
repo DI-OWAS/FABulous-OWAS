@@ -1,0 +1,128 @@
+# Slew and fanout repair of selected nets after global placement (FABulous.TargetedRepair).
+# Same sequence as LibreLane's repair_design.tcl, with the targeted repair below in place
+# of repair_design, which cannot be limited to selected nets.
+source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
+source $::env(SCRIPTS_DIR)/openroad/common/resizer.tcl
+
+read_current_odb
+
+unset_propagated_clock [all_clocks]
+
+set_dont_touch_objects
+
+source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
+estimate_parasitics -placement
+
+if { $::env(DESIGN_REPAIR_REMOVE_BUFFERS) } {
+    remove_buffers
+}
+if { $::env(DESIGN_REPAIR_BUFFER_INPUT_PORTS) } {
+    buffer_ports -inputs -buffer_cell [lindex [split $::env(SYNTH_BUFFER_CELL) "/"] 0]
+}
+if { $::env(DESIGN_REPAIR_BUFFER_OUTPUT_PORTS) } {
+    buffer_ports -outputs -buffer_cell [lindex [split $::env(SYNTH_BUFFER_CELL) "/"] 0]
+}
+
+set max_fanout $::env(FABULOUS_TARGETED_REPAIR_MAX_FANOUT)
+set slew_limit [expr {$::env(MAX_TRANSITION_CONSTRAINT) * (1.0 - $::env(DESIGN_REPAIR_MAX_SLEW_PCT) / 100.0)}]
+set dont_touch_rx $::env(RSZ_DONT_TOUCH_RX)
+set skip_cells $::env(FABULOUS_TARGETED_REPAIR_SKIP_CELLS)
+set upsize [dict create {*}$::env(FABULOUS_TARGETED_REPAIR_UPSIZE)]
+lassign [split $::env(FABULOUS_TARGETED_REPAIR_BUFFER) "/"] buffer_cell buffer_in buffer_out
+
+set db [ord::get_db]
+set block [ord::get_db_block]
+set buffer_master [$db findMaster $buffer_cell]
+if { $buffer_master == "NULL" } {
+    error "targeted repair: buffer cell $buffer_cell not found"
+}
+dict for {from to} $upsize {
+    if { [$db findMaster $to] == "NULL" } {
+        error "targeted repair: upsize target $to (for $from) not found"
+    }
+}
+
+proc driver_slew { pin } {
+    return [expr {max([get_property $pin slew_max_rise], [get_property $pin slew_max_fall])}]
+}
+
+proc skipped_cell { ref patterns } {
+    foreach pattern $patterns {
+        if { [string match $pattern $ref] } { return 1 }
+    }
+    return 0
+}
+
+set area_before [rsz::design_area]
+set cells_before [llength [get_cells *]]
+
+# Nets without a driving cell pin (port-driven, power) are left to the driver outside.
+set selected {}
+foreach net [get_nets *] {
+    if { [regexp $dont_touch_rx [get_full_name $net]] } { continue }
+    set driver [get_pins -quiet -of_objects $net -filter "direction == output"]
+    if { $driver eq "" } { continue }
+    set driver [lindex $driver 0]
+    set inst [get_cells -of_objects $driver]
+    if { [regexp $dont_touch_rx [get_full_name $inst]] } { continue }
+    if { [skipped_cell [get_property $inst ref_name] $skip_cells] } { continue }
+    set fanout [llength [get_pins -quiet -of_objects $net -filter "direction == input"]]
+    foreach port [get_ports -quiet -of_objects $net] {
+        if { [get_property $port direction] eq "output" } { incr fanout }
+    }
+    set slew [driver_slew $driver]
+    if { $slew > $slew_limit || $fanout > $max_fanout } {
+        lappend selected [list $net $driver $inst $fanout $slew]
+    }
+}
+puts "targeted repair: slew limit [format %.3f $slew_limit] ns, fanout limit $max_fanout, [llength $selected] nets selected"
+
+set resized 0
+set buffered 0
+foreach entry $selected {
+    lassign $entry net driver inst fanout slew
+    set ref [get_property $inst ref_name]
+    set name [get_full_name $inst]
+    if { [dict exists $upsize $ref] } {
+        replace_cell $inst [dict get $upsize $ref]
+        puts "targeted repair: resize $name $ref -> [dict get $upsize $ref] (fanout $fanout, slew [format %.3f $slew])"
+        incr resized
+    } else {
+        # No stronger size of this cell: one buffer right after the driver, legalised below.
+        set odb_inst [$block findInst $name]
+        set odb_net [$block findNet [get_full_name $net]]
+        set iterm [$odb_inst findITerm [get_property $driver lib_pin_name]]
+        incr buffered
+        set new_net [odb::dbNet_create $block "targeted_repair_net_$buffered"]
+        set buffer [odb::dbInst_create $block $buffer_master "targeted_repair_buf_$buffered"]
+        $iterm disconnect
+        $iterm connect $new_net
+        [$buffer findITerm $buffer_in] connect $new_net
+        [$buffer findITerm $buffer_out] connect $odb_net
+        set location [$odb_inst getLocation]
+        $buffer setLocation [lindex $location 0] [lindex $location 1]
+        $buffer setPlacementStatus PLACED
+        puts "targeted repair: buffer $name ($ref, fanout $fanout, slew [format %.3f $slew]) -> targeted_repair_buf_$buffered"
+    }
+}
+global_connect
+puts "targeted repair: resized $resized, buffered $buffered"
+puts [format "targeted repair: cells %d -> %d, area %.1f -> %.1f um2" \
+    $cells_before [llength [get_cells *]] \
+    [expr {$area_before * 1e12}] [expr {[rsz::design_area] * 1e12}]]
+
+if { $::env(DESIGN_REPAIR_TIE_FANOUT) } {
+    repair_tie_fanout -verbose -separation $::env(DESIGN_REPAIR_TIE_SEPARATION) $::env(SYNTH_TIELO_CELL)
+    repair_tie_fanout -verbose -separation $::env(DESIGN_REPAIR_TIE_SEPARATION) $::env(SYNTH_TIEHI_CELL)
+}
+
+report_floating_nets -verbose
+
+source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl
+
+unset_dont_touch_objects
+
+source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
+estimate_parasitics -placement
+
+write_views

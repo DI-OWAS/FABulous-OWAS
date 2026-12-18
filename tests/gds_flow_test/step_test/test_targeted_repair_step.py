@@ -1,0 +1,65 @@
+"""Tests for the FABulousTargetedRepair step."""
+
+import pytest
+from librelane.config.config import Config
+from librelane.state.state import State
+from pytest_mock import MockerFixture
+
+from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
+    FABulousTargetedRepair,
+)
+from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import (
+    TileAreaOptimisation,
+)
+
+_SETTINGS = {
+    "FABULOUS_TARGETED_REPAIR_MAX_FANOUT": 10,
+    "FABULOUS_TARGETED_REPAIR_UPSIZE": {"inv_1": "inv_4", "mux2_1": "mux2_2"},
+    "FABULOUS_TARGETED_REPAIR_BUFFER": "buf_4/A/X",
+    "FABULOUS_TARGETED_REPAIR_SKIP_CELLS": ["latch", "buf_*"],
+}
+
+
+def _step(config: Config, state: State) -> FABulousTargetedRepair:
+    step = FABulousTargetedRepair(config, state)
+    step.config = config
+    return step
+
+
+def test_prepare_env(
+    mock_config: Config, mock_state: State, mocker: MockerFixture
+) -> None:
+    """Fanout limit, upsize pairs, buffer and skipped cells reach the script."""
+    mocker.patch("librelane.steps.openroad.OpenROADStep.prepare_env", return_value={})
+    step = _step(mock_config.copy(**_SETTINGS), mock_state)
+    env = step.prepare_env({}, mock_state)
+    assert env == {
+        "FABULOUS_TARGETED_REPAIR_MAX_FANOUT": "10",
+        "FABULOUS_TARGETED_REPAIR_UPSIZE": "inv_1 inv_4 mux2_1 mux2_2",
+        "FABULOUS_TARGETED_REPAIR_BUFFER": "buf_4/A/X",
+        "FABULOUS_TARGETED_REPAIR_SKIP_CELLS": "latch buf_*",
+    }
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "FABULOUS_TARGETED_REPAIR_MAX_FANOUT",
+        "FABULOUS_TARGETED_REPAIR_UPSIZE",
+        "FABULOUS_TARGETED_REPAIR_BUFFER",
+    ],
+)
+def test_prepare_env_needs_settings(
+    mock_config: Config, mock_state: State, mocker: MockerFixture, missing: str
+) -> None:
+    """The settings are optional in the flow but required when the step runs."""
+    mocker.patch("librelane.steps.openroad.OpenROADStep.prepare_env", return_value={})
+    step = _step(mock_config.copy(**{**_SETTINGS, missing: None}), mock_state)
+    with pytest.raises(ValueError, match=missing):
+        step.prepare_env({}, mock_state)
+
+
+def test_tile_loop_declares_variables() -> None:
+    """A tile can substitute the step into the loop and set its variables."""
+    names = {v.name for v in TileAreaOptimisation.config_vars}
+    assert {v.name for v in FABulousTargetedRepair.config_vars} <= names
