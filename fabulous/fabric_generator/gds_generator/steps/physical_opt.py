@@ -55,14 +55,7 @@ class FABulousImprovePlacement(DetailedPlacement):
     id = "FABulous.ImprovePlacement"
     name = "Improve Placement"
 
-    config_vars = DetailedPlacement.config_vars + [
-        Variable(
-            "FABULOUS_DPO_SEED",
-            int,
-            "Random seed for improve_placement.",
-            default=1,
-        ),
-    ]
+    config_vars = DetailedPlacement.config_vars
 
     def get_script_path(self) -> str:
         """Get the path to the improve_placement script."""

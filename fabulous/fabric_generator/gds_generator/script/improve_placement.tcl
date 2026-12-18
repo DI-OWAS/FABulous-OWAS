@@ -3,7 +3,9 @@ source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 read_current_odb
 source $::env(SCRIPTS_DIR)/openroad/common/dpl_cell_pad.tcl
 
-log_cmd improve_placement -random_seed $::env(FABULOUS_DPO_SEED)
+# fixed seed: the same placement gives the same result
+set improve_placement_seed 1
+log_cmd improve_placement -random_seed $improve_placement_seed
 check_placement -verbose
 
 write_views
