@@ -162,6 +162,12 @@ def main(
                 for it in inst.getITerms()
                 if it.getNet() is not None
             }
+            missing = sorted(p for p in nets if master.findMTerm(p) is None)
+            if missing:
+                raise SystemExit(
+                    f"clock_pass_through: {replace_with} has no pin {missing} of "
+                    f"{old_name} ({old}): their nets would lose their connection"
+                )
             _destroy("dbInst", inst)
             new = _create_inst(block, master, name)
             for it in new.getITerms():
