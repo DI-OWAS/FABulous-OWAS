@@ -27,7 +27,8 @@ from fabulous.fabric_generator.gds_generator.steps.timed_detailed_routing import
     FABulousDetailedRoutingTimed,
 )
 
-# FABulous.ClockViaArray checks these: only drt_routing_layers.tcl keeps FIXED nets
+# ClockFirstRouting and ClockViaArray check these: only drt_routing_layers.tcl keeps
+# FIXED nets
 _DRT_WRAPPER_VARS = [
     v
     for v in FABulousDetailedRoutingTimed.config_vars
@@ -480,6 +481,7 @@ class FABulousClockFirstRouting(OpenROADStep):
             "buffer and pin columns.",
             default=None,
         ),
+        *_DRT_WRAPPER_VARS,
     ]
 
     def get_script_path(self) -> str:
@@ -488,6 +490,14 @@ class FABulousClockFirstRouting(OpenROADStep):
 
     def prepare_env(self, env: dict, state: object) -> dict:
         """Pass the clock ports to the script."""
+        if (
+            self.config["FABULOUS_CLOCK_STRIP_FIXED"]
+            and not self.config["FABULOUS_DRT_REPAIR_ROUTING_LAYERS"]
+        ):
+            raise ValueError(
+                f"{self.id}: set FABULOUS_DRT_REPAIR_ROUTING_LAYERS, else the detailed "
+                "routing does not keep the strips FIXED and reroutes them"
+            )
         env = super().prepare_env(env, state)
         ports = self.config["FABULOUS_CLOCK_FIRST_PORTS"] or _clock_ports(self.config)
         env["FABULOUS_CLOCK_PORTS"] = " ".join(ports)
