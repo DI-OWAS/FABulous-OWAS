@@ -5,7 +5,8 @@
 # rewrites the wires of the routed nets from the router's result: a FIXED net (the clock strip of
 # FABulous.ClockFirstRouting) fails there (ANT-0016), a ROUTED one loses its wire. So each FIXED
 # wire is saved on a temporary net, the net is ROUTED for the call, then the wire is restored and
-# the net FIXED again; if the repair connected a diode to it, it stays ROUTED for the next round.
+# the net FIXED again; if the repair connected a diode to it, it stays ROUTED and loses its strip
+# tag, so the next detailed_route routes the new pin.
 #
 # detailed_route: the tagged clock nets are made FIXED.
 rename repair_antennas fabulous_drt_repair_antennas
@@ -30,6 +31,8 @@ proc repair_antennas {args} {
             $net setWireType FIXED
             puts "\[INFO\] antenna repair: wire of FIXED net [$net getName] restored"
         } else {
+            set prop [odb::dbBoolProperty_find $net fabulous_clock_strip]
+            if { $prop != "NULL" } { $prop setValue 0 }
             puts "\[WARNING\] antenna repair connected [expr {[llength [$net getITerms]] - $n}] pin(s) to\
                 the FIXED net [$net getName]: wire restored, net left ROUTED"
         }
