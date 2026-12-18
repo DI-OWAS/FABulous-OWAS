@@ -612,6 +612,12 @@ wheels = [
 ]
 
 [[package]]
+name = "fabric-timing"
+version = "0.1.0"
+source = { url = "https://github.com/hausdinge/fabric_timing/archive/b0117d51bb84b25e604eb3bc4195bffb04dff8f3.tar.gz" }
+sdist = { hash = "sha256:10cca8edb1b300348ab7850b26cae1c948bae18fdb2dae68d428a9bebf13703e" }
+
+[[package]]
 name = "fabulous-bit-gen"
 version = "0.1.dev73+g571bb5e5c"
 source = { git = "https://github.com/FPGA-Research/FABulous-bit-gen-OWAS.git?branch=main#571bb5e5c4d04ca36603f600e7091b048ce468b1" }
@@ -641,6 +647,7 @@ dependencies = [
     { name = "ciel" },
     { name = "cmd2" },
     { name = "dill" },
+    { name = "fabric-timing" },
     { name = "fabulous-bit-gen" },
     { name = "go-task-bin" },
     { name = "jinja2" },
@@ -680,6 +687,7 @@ requires-dist = [
     { name = "ciel", specifier = ">=3.0.0" },
     { name = "cmd2", specifier = ">=4.1.2" },
     { name = "dill", specifier = ">=0.4.0" },
+    { name = "fabric-timing", url = "https://github.com/hausdinge/fabric_timing/archive/b0117d51bb84b25e604eb3bc4195bffb04dff8f3.tar.gz" },
     { name = "fabulous-bit-gen", git = "https://github.com/FPGA-Research/FABulous-bit-gen-OWAS.git?branch=main" },
     { name = "go-task-bin", specifier = ">=3.40.0" },
     { name = "jinja2", specifier = ">=3.1.6" },

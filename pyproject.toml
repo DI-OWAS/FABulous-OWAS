@@ -45,6 +45,7 @@ dependencies = [
   "ciel>=3.0.0",
   "go-task-bin>=3.40.0",
   "jinja2>=3.1.6",
+  "fabric-timing",
 ]
 
 [project.urls]
@@ -186,6 +187,9 @@ sdf-timing = { git = "https://github.com/FPGA-Research/f4pga-sdf-timing.git" }
 # both pins, and the dependabot ignores, once librelane 3.1.0 is on PyPI.
 # Use an archive to avoid relative test-submodule URLs resolving into uv's cache.
 librelane = { url = "https://github.com/librelane/librelane/archive/dcea37e640e792186684004142e51a81a0a554de.tar.gz" }
+# Timing-model generator for FABulous.FabricTimingModel (no PyPI release). Pinned commit: its
+# output is part of the fabric views, so a version change must be a visible lock change.
+fabric-timing = { url = "https://github.com/hausdinge/fabric_timing/archive/b0117d51bb84b25e604eb3bc4195bffb04dff8f3.tar.gz" }
 
 [tool.uv.extra-build-dependencies]
 fabulous-bit-gen = ["setuptools"]

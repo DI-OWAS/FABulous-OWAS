@@ -41,6 +41,15 @@ in
       };
   });
 
+  # Built from the pinned GitHub tarball, which needs its hatchling backend.
+  fabric-timing = prev.fabric-timing.overrideAttrs (old: {
+    nativeBuildInputs =
+      (old.nativeBuildInputs or [ ])
+      ++ final.resolveBuildSystem {
+        hatchling = [ ];
+      };
+  });
+
   # Fix file collision between alive-progress and about-time (both provide LICENSE files)
   alive-progress = prev.alive-progress.overrideAttrs (old: {
     postInstall = (old.postInstall or "") + ''

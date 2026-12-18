@@ -29,6 +29,9 @@ from fabulous.fabric_generator.gds_generator.helper import (
 from fabulous.fabric_generator.gds_generator.steps.fabric_IO_placement import (
     FABulousFabricIOPlacement,
 )
+from fabulous.fabric_generator.gds_generator.steps.fabric_timing_model import (
+    FabricTimingModel,
+)
 from fabulous.fabric_generator.gds_generator.steps.odb_connect_pdn import (
     FABulousPDN,
 )
@@ -86,6 +89,13 @@ configs = (
             "The SPEF corners to use for the tile macros.",
             default=["nom"],
         ),
+        Variable(
+            "RUN_FABRIC_TIMING_MODEL",
+            bool,
+            "Generate the fabric's Liberty timing model with "
+            "`FABulous.FabricTimingModel`.",
+            default=False,
+        ),
     ]
     + io_layer_variables
 )
@@ -103,9 +113,19 @@ class FABulousFabricMacroFlow(Classic):
     tile_sizes: dict[str, tuple[Decimal, Decimal]]
     fabric: Fabric
 
-    Steps = prep_steps + physical_steps + write_out_steps + check_steps
+    Steps = (
+        prep_steps
+        + physical_steps
+        + write_out_steps
+        + [FabricTimingModel]
+        + check_steps
+    )
     Substitutions = subs
     config_vars = configs
+    gating_config_vars = {
+        **Classic.gating_config_vars,
+        "FABulous.FabricTimingModel": ["RUN_FABRIC_TIMING_MODEL"],
+    }
 
     # HDL source collection (Verilog defaults).
     _hdl_files_config_key: str = "VERILOG_FILES"
@@ -692,7 +712,13 @@ class FABulousFabricVHDLMacroFlow(FABulousFabricMacroFlow):
     flow's substitutions after applying them.
     """
 
-    Steps = vhdl_prep_steps + physical_steps + write_out_steps + check_steps
+    Steps = (
+        vhdl_prep_steps
+        + physical_steps
+        + write_out_steps
+        + [FabricTimingModel]
+        + check_steps
+    )
     Substitutions = subs
 
     _hdl_files_config_key = "VHDL_FILES"
