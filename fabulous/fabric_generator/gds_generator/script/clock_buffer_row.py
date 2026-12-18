@@ -8,10 +8,6 @@ to the row containing the clock pin centre (supertiles with one clock port per r
 pin of the clock port net on the buffer's input). The instances are set FIRM, so
 legalisation places the other cells around them.
 
---at-sink-centroid: take x from the centroid of the driven pins instead of the global
-placement x, which the strip pins at the tile edges can pull away. Instances without
-driven pins (diodes) keep their x. Sinks are not moved.
-
 --row-offsets: spread the buffers over several rows (offsets from the strip row, used in
 turn in x order), so buffers that switch together do not share one pair of supply rails.
 Use even offsets: neighbouring rows share a rail. Diodes stay in the strip row.
@@ -136,12 +132,6 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
     help="Place each buffer next to the pin on its input net.",
 )
 @click.option(
-    "--at-sink-centroid",
-    is_flag=True,
-    default=False,
-    help="x from the centroid of the driven pins instead of the instance's own x.",
-)
-@click.option(
     "--row-offsets",
     default="0",
     help=(
@@ -187,7 +177,6 @@ def main(
     clock_ports: tuple[str, ...],
     patterns: tuple[str, ...],
     at_input_pin: bool,
-    at_sink_centroid: bool,
     row_offsets: str,
     distinct_columns: bool,
     row_search: int,
@@ -277,22 +266,8 @@ def main(
                 )
             plan.append((inst, centres[0], pins[0].getName()))
     else:
-
-        def _x_ref(inst):  # noqa: ANN001, ANN202
-            if at_sink_centroid:
-                xs = []
-                for it in inst.getITerms():
-                    if it.getMTerm().getName() in OUT_PINS and it.getNet():
-                        for s_it in it.getNet().getITerms():
-                            if s_it.getInst() != inst:
-                                b = s_it.getInst().getBBox()
-                                xs.append((b.xMin() + b.xMax()) // 2)
-                if xs:
-                    return sum(xs) // len(xs) - inst.getMaster().getWidth() // 2
-            return inst.getLocation()[0]
-
-        targets.sort(key=_x_ref)
-        plan = [(inst, None, _x_ref(inst)) for inst in targets]
+        targets.sort(key=lambda inst: inst.getLocation()[0])
+        plan = [(inst, None, inst.getLocation()[0]) for inst in targets]
 
     offsets = [int(o) for o in row_offsets.split(",")]
     n_on_strip = {}  # strip -> buffers placed so far
