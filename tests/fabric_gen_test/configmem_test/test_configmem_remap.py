@@ -18,6 +18,8 @@ from fabulous.fabric_generator.gds_generator.configmem_rounds import (
     compare_final_placement,
     configmem_files_of_build,
     placed_latches_of_run,
+    restored_on_failure,
+    resumes_run,
     run_remap_rounds,
     write_configmem_view,
 )
@@ -387,3 +389,45 @@ def test_placed_latches_of_run_needs_the_gpl_state(
     flow.step_objects = [mocker.Mock(spec=TileAreaOptimisation, gpl_state=None)]
     with pytest.raises(FlowException, match="no ODB"):
         placed_latches_of_run(flow, default_csv)
+
+
+@pytest.mark.parametrize(
+    ("frm", "run_tag", "last_run", "expected"),
+    [
+        (None, None, False, False),
+        (None, "new", False, False),
+        (None, "old", False, True),
+        ("OpenROAD.GlobalRouting", None, False, True),
+        (None, None, True, True),
+    ],
+)
+def test_resumes_run(
+    tmp_path: Path,
+    frm: str | None,
+    run_tag: str | None,
+    last_run: bool,
+    expected: bool,
+) -> None:
+    """An existing run tag resumes that run, so its earlier steps keep their csv."""
+    (tmp_path / "old").mkdir()
+    assert resumes_run(frm, run_tag, last_run, tmp_path) is expected
+
+
+def test_restored_on_failure(default_csv: Path) -> None:
+    """A failing block leaves the files as before: changed back, new ones removed."""
+    before = default_csv.read_bytes()
+    hdl = default_csv.with_suffix(".v")
+
+    def change_and_fail() -> None:
+        with restored_on_failure(default_csv, hdl):
+            default_csv.write_text("changed\n", encoding="utf-8")
+            hdl.write_text("module T; endmodule\n", encoding="utf-8")
+            raise RuntimeError
+
+    with pytest.raises(RuntimeError):
+        change_and_fail()
+    assert default_csv.read_bytes() == before
+    assert not hdl.exists()
+    with restored_on_failure(default_csv):
+        default_csv.write_text("kept\n", encoding="utf-8")
+    assert default_csv.read_text(encoding="utf-8") == "kept\n"

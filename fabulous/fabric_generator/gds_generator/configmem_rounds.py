@@ -10,7 +10,8 @@ hardened tile.
 import hashlib
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -237,6 +238,67 @@ def placed_latches_of_run(flow: Flow, csv_path: Path) -> LatchPlacement:
         raise FlowException("the run recorded no ODB after global placement")
     dump = _dump_latches(flow, state, Path(flow.run_dir) / "configmem-latches")
     return parse_latch_dump(dump, read_csv(csv_path)[1])
+
+
+def resumes_run(
+    frm: str | None, run_tag: str | None, last_run: bool, runs_dir: Path
+) -> bool:
+    """Return whether a tile build continues an earlier run instead of a new one.
+
+    Parameters
+    ----------
+    frm : str | None
+        Step to start from.
+    run_tag : str | None
+        Run directory name under `runs_dir`.
+    last_run : bool
+        Whether the newest run is selected.
+    runs_dir : Path
+        The tile flow's `runs` directory.
+
+    Returns
+    -------
+    bool
+        True for `frm`, `last_run` or a `run_tag` that names an existing run, whose
+        earlier steps were built from the files as they were then.
+    """
+    return (
+        frm is not None
+        or last_run
+        or (run_tag is not None and (runs_dir / run_tag).exists())
+    )
+
+
+@contextmanager
+def restored_on_failure(*paths: Path) -> Iterator[None]:
+    """Put the files back as they were, or remove them again, if the block raises.
+
+    Parameters
+    ----------
+    *paths : Path
+        The files to keep, e.g. a tile's ConfigMem csv and HDL.
+
+    Yields
+    ------
+    None
+        Control to the block.
+
+    Raises
+    ------
+    BaseException
+        What the block raises, once the files are restored.
+    """
+    saved = {path: path.read_bytes() if path.exists() else None for path in paths}
+    try:
+        yield
+    except BaseException:
+        for path, data in saved.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
+        logger.warning(f"Restored {', '.join(p.name for p in paths)} after a failure")
+        raise
 
 
 def write_configmem_view(
