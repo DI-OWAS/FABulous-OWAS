@@ -7,7 +7,6 @@ various fabric-related operations.
 
 import shutil
 from collections.abc import Iterable
-from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -46,10 +45,12 @@ from fabulous.fabric_generator.gds_generator.configmem_rounds import (
     check_configmem_records,
     compare_final_placement,
     configmem_files_of_build,
+    new_run_tag,
     placed_latches_of_run,
     restored_on_failure,
     resumes_run,
     run_remap_rounds,
+    run_selection_with_record,
     write_configmem_view,
 )
 from fabulous.fabric_generator.gds_generator.flows.fabric_macro_flow import (
@@ -737,11 +738,8 @@ class FABulous_API:
                     self.setWriterOutputFile(configmem_hdl)
                     self.genConfigMem(tile.name, configMem=configmem_csv)
 
-                # LibreLane's default tag: the probe runs need it before Flow.start,
-                # which builds it inline (no helper to reuse)
-                tag = run_tag or datetime.now().astimezone().strftime(
-                    "RUN_%Y-%m-%d_%H-%M-%S"
-                )
+                # LibreLane's default tag: the probe runs need it before Flow.start
+                tag = run_tag or new_run_tag()
                 with restored_on_failure(configmem_csv, configmem_hdl):
                     remap = run_remap_rounds(
                         tile,
@@ -753,7 +751,19 @@ class FABulous_API:
                     )
                 run_tag = tag
                 flow = make_flow({})
-        result = start_flow(flow, frm=frm, run_tag=run_tag, last_run=last_run)
+        fork_tag = None
+        if configmem_files_of_build(configmem_csv, configmem_hdl):
+            run_tag, last_run, fork_tag = run_selection_with_record(
+                frm,
+                run_tag,
+                last_run,
+                Path(flow.design_dir) / "runs",
+                configmem_csv,
+                configmem_hdl,
+            )
+        result = start_flow(
+            flow, frm=frm, run_tag=run_tag, last_run=last_run, fork_tag=fork_tag
+        )
         remap_report = None
         if remap is not None:
             remap_report, remap_placement = remap

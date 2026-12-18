@@ -521,5 +521,11 @@ class TestStartFlow:
         start_flow(flow, frm="OpenROAD.Floorplan", run_tag=run_tag, last_run=last_run)
         flow.start.assert_called_once()
         kwargs = flow.start.call_args.kwargs
-        assert kwargs.keys() == {"with_initial_state", "frm"}
+        assert kwargs.keys() == {"with_initial_state", "frm", "tag"}
+        assert kwargs["tag"] is None
         assert kwargs["with_initial_state"].metrics["mark"] == mark
+
+    def test_fork_gets_the_given_tag(self, mocker: MockerFixture, runs: Path) -> None:
+        flow = mocker.MagicMock(design_dir=str(runs))
+        start_flow(flow, frm="OpenROAD.Floorplan", run_tag="RUN_A", fork_tag="FORK")
+        assert flow.start.call_args.kwargs["tag"] == "FORK"
