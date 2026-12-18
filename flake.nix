@@ -58,6 +58,10 @@
       url = "github:FPGA-Research/FABulator/beccd4e4c58b9fc92fafaf082883c20367dbe5ba";
       flake = false;
     };
+    # OpenSTA 3.1.0 for fabric_timing (FABulous.FabricTimingModel), taken from
+    # librelane 3.1.0.dev6. Its own nixpkgs is kept (no follows) so the build is
+    # the cached one; installed as fab-sta so librelane's `sta` stays on PATH.
+    librelane-sta.url = "github:librelane/librelane/206fed0e58562f53b5e1ed079725c5617385c36b";
   };
 
   nixConfig = {
@@ -81,6 +85,7 @@
       ghdl-yosys-plugin-src,
       nextpnr-src,
       fabulator-src,
+      librelane-sta,
       pyproject-nix,
       uv2nix,
       pyproject-build-systems,
@@ -149,6 +154,10 @@
               fabulator = fabulator-src;
             };
           };
+          fab-sta = pkgs.runCommand "fab-sta" { meta.mainProgram = "fab-sta"; } ''
+            mkdir -p $out/bin
+            ln -s ${lib.getExe librelane-sta.packages.${system}.opensta} $out/bin/fab-sta
+          '';
           librelane-pkg = pkgs.python3.pkgs.librelane;
           tkinter-pkg = nixpkgs.legacyPackages.${system}.python3Packages.tkinter;
           tkinter-python-path = "${tkinter-pkg}/${nixpkgs.legacyPackages.${system}.python3.sitePackages}";
@@ -169,6 +178,7 @@
             customPkgs.nextpnr
             customPkgs.fabulator
             customPkgs.ghdl
+            fab-sta
             pkgs.nvc
           ]
           ++ (builtins.filter systemSupported librelane-pkg.includedTools);

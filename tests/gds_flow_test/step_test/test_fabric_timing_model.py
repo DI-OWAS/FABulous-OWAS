@@ -1,6 +1,7 @@
 """Tests for the FABulous.FabricTimingModel step helpers and guards."""
 
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -139,7 +140,6 @@ def test_sta_version_fails_on_missing_or_failing_executable(
 @pytest.mark.parametrize(
     ("config", "message"),
     [
-        ({"FABRIC_TIMING_STA": None}, "Set FABRIC_TIMING_STA"),
         ({"FABRIC_TIMING_STA_VERSION": "2.7.0"}, "expected 2.7.0"),
         ({"FABRIC_TIMING_VIEWS": None}, "Set FABRIC_TIMING_VIEWS"),
         ({"FABRIC_TIMING_REGISTER": None}, "Set FABRIC_TIMING_REGISTER"),
@@ -150,6 +150,28 @@ def test_run_rejects_incomplete_config(
 ) -> None:
     """Missing settings or another OpenSTA version stop the step before any work."""
     step = _step(mocker, tmp_path, **config)
+    with pytest.raises(StepError, match=message):
+        step.run(_state(tmp_path))
+
+
+def test_run_without_sta_needs_nix_sta_on_path(
+    mocker: MockerFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without FABRIC_TIMING_STA the step stops unless `fab-sta` is on PATH."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    step = _step(mocker, tmp_path, FABRIC_TIMING_STA=None)
+    with pytest.raises(StepError, match="fab-sta is not on PATH"):
+        step.run(_state(tmp_path))
+
+
+def test_run_without_sta_uses_nix_sta(
+    mocker: MockerFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without FABRIC_TIMING_STA the step checks the version of `fab-sta` on PATH."""
+    _sta(tmp_path / "fab-sta", "2.7.0")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    step = _step(mocker, tmp_path, FABRIC_TIMING_STA=None)
+    message = re.escape(f"{tmp_path / 'fab-sta'} reports version 2.7.0")
     with pytest.raises(StepError, match=message):
         step.run(_state(tmp_path))
 

@@ -38,6 +38,8 @@ from librelane.steps.step import MetricsUpdate, Step, StepError, ViewsUpdate
 # Flat cell names of the assembled fabric are `<tile instance>__<cell>`.
 TILE_SEPARATOR = "__"
 REGISTER_PINS = ("D", "Q", "CLK")
+# OpenSTA executable the FABulous nix shell provides next to librelane's `sta`.
+NIX_STA = "fab-sta"
 DEF_WIRING = re.compile(r"\+\s*(ROUTED|FIXED|COVER)\b")
 ROW_INDEX = re.compile(r"Y(\d+)_")
 
@@ -200,8 +202,9 @@ class FabricTimingModel(Step):
         Variable(
             "FABRIC_TIMING_STA",
             ConfigPath | None,
-            "Absolute path of the OpenSTA executable `fabric_timing` runs. Not "
-            "taken from PATH: LibreLane's STA steps run `sta` from PATH.",
+            "Absolute path of the OpenSTA executable `fabric_timing` runs. Unset: "
+            "`fab-sta` from PATH, which the FABulous nix shell provides. Never "
+            "`sta`: LibreLane's STA steps run `sta` from PATH.",
             default=None,
         ),
         Variable(
@@ -606,7 +609,12 @@ class FabricTimingModel(Step):
         """
         sta = self.config["FABRIC_TIMING_STA"]
         if sta is None:
-            raise StepError("Set FABRIC_TIMING_STA to the OpenSTA executable.")
+            sta = shutil.which(NIX_STA)
+            if sta is None:
+                raise StepError(
+                    f"{NIX_STA} is not on PATH: run in the FABulous nix shell "
+                    "or set FABRIC_TIMING_STA to the OpenSTA executable."
+                )
         version = sta_version(Path(sta))
         if version != self.config["FABRIC_TIMING_STA_VERSION"]:
             raise StepError(
