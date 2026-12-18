@@ -23,6 +23,7 @@ from librelane.steps.odb import AddRoutingObstructions, OdbpyStep
 from librelane.steps.openroad import (
     DetailedPlacement,
     DetailedRouting,
+    GlobalRouting,
     OpenROADStep,
     RepairDesignPostGPL,
     ResizerStep,
@@ -883,4 +884,30 @@ class FABulousTargetedRepair(ResizerStep):
         env["FABULOUS_TARGETED_REPAIR_SKIP_CELLS"] = " ".join(
             self.config["FABULOUS_TARGETED_REPAIR_SKIP_CELLS"]
         )
+        return env
+
+
+@Step.factory.register()
+class FABulousTargetedRepairPostGRT(FABulousTargetedRepair):
+    """Repair slew and fanout of selected nets after global routing.
+
+    Same selection and repair as `FABulous.TargetedRepair`, but the driver slews come
+    from global-route parasitics, so nets that only become long once routed are
+    selected too. Global routing is rerun before the estimate and after legalisation,
+    as `OpenROAD.RepairDesignPostGRT` does.
+    """
+
+    id = "FABulous.TargetedRepairPostGRT"
+    name = "Targeted Repair (Post-Global Routing)"
+
+    config_vars = FABulousTargetedRepair.config_vars + [
+        v
+        for v in GlobalRouting.config_vars
+        if v.name not in {w.name for w in FABulousTargetedRepair.config_vars}
+    ]
+
+    def prepare_env(self, env: dict, state: object) -> dict:
+        """Select the global-route parasitics in the shared script."""
+        env = super().prepare_env(env, state)
+        env["FABULOUS_TARGETED_REPAIR_AFTER_GRT"] = "1"
         return env

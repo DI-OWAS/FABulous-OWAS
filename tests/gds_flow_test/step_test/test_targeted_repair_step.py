@@ -7,6 +7,7 @@ from pytest_mock import MockerFixture
 
 from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
     FABulousTargetedRepair,
+    FABulousTargetedRepairPostGRT,
 )
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import (
     TileAreaOptimisation,
@@ -63,3 +64,21 @@ def test_tile_loop_declares_variables() -> None:
     """A tile can substitute the step into the loop and set its variables."""
     names = {v.name for v in TileAreaOptimisation.config_vars}
     assert {v.name for v in FABulousTargetedRepair.config_vars} <= names
+
+
+def test_post_grt_selects_global_route_parasitics(
+    mock_config: Config, mock_state: State, mocker: MockerFixture
+) -> None:
+    """The post-GRT variant passes the same settings plus the stage flag."""
+    mocker.patch("librelane.steps.openroad.OpenROADStep.prepare_env", return_value={})
+    step = FABulousTargetedRepairPostGRT(mock_config.copy(**_SETTINGS), mock_state)
+    step.config = mock_config.copy(**_SETTINGS)
+    env = step.prepare_env({}, mock_state)
+    assert env["FABULOUS_TARGETED_REPAIR_AFTER_GRT"] == "1"
+    assert env["FABULOUS_TARGETED_REPAIR_MAX_FANOUT"] == "10"
+
+
+def test_tile_loop_declares_post_grt_variables() -> None:
+    """The post-GRT variant and its global-routing variables are declared."""
+    names = {v.name for v in TileAreaOptimisation.config_vars}
+    assert {v.name for v in FABulousTargetedRepairPostGRT.config_vars} <= names

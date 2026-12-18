@@ -1,4 +1,5 @@
-# Slew and fanout repair of selected nets after global placement (FABulous.TargetedRepair).
+# Slew and fanout repair of selected nets after global placement (FABulous.TargetedRepair) or after
+# global routing (FABulous.TargetedRepairPostGRT, FABULOUS_TARGETED_REPAIR_AFTER_GRT set).
 # Same sequence as LibreLane's repair_design.tcl, with the targeted repair below in place
 # of repair_design, which cannot be limited to selected nets.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
@@ -11,7 +12,14 @@ unset_propagated_clock [all_clocks]
 set_dont_touch_objects
 
 source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
-estimate_parasitics -placement
+set after_grt [info exists ::env(FABULOUS_TARGETED_REPAIR_AFTER_GRT)]
+if { $after_grt } {
+    # FABulous.TargetedRepairPostGRT: rerun global routing so the estimate sees the current routes
+    source $::env(SCRIPTS_DIR)/openroad/common/grt.tcl
+    estimate_parasitics -global_routing
+} else {
+    estimate_parasitics -placement
+}
 
 if { $::env(DESIGN_REPAIR_REMOVE_BUFFERS) } {
     remove_buffers
@@ -71,7 +79,9 @@ foreach net [get_nets *] {
         if { [get_property $port direction] eq "output" } { incr fanout }
     }
     set slew [driver_slew $driver]
-    if { $slew > $slew_limit || $fanout > $max_fanout } {
+    # After global routing only the routed slew counts: the fanout rule already ran after placement.
+    set over_fanout [expr {!$after_grt && $fanout > $max_fanout}]
+    if { $slew > $slew_limit || $over_fanout } {
         lappend selected [list $net $driver $inst $fanout $slew]
     }
 }
@@ -123,6 +133,11 @@ source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl
 unset_dont_touch_objects
 
 source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
-estimate_parasitics -placement
+if { $after_grt } {
+    # routes for the new and moved cells, as LibreLane's repair_design_postgrt.tcl
+    source $::env(SCRIPTS_DIR)/openroad/common/grt.tcl
+} else {
+    estimate_parasitics -placement
+}
 
 write_views

@@ -29,6 +29,7 @@ from fabulous.fabric_generator.gds_generator.helper import (
 )
 from fabulous.fabric_generator.gds_generator.steps import (  # noqa: F401 (registers the optional steps)
     physical_opt,
+    slew_check,
 )
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import OptMode
 from fabulous.fabric_generator.gen_fabric.configmem_remap import (
