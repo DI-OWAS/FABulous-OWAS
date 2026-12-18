@@ -12,13 +12,7 @@ if { ![info exists ::block] } { set ::block [ord::get_db_block] }
 
 source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
 source $::env(SCRIPTS_DIR)/openroad/common/set_layer_adjustments.tcl
-# Clock layer floor for this step only: raising RT_CLOCK_MIN_LAYER for the later routing breaks
-# pin access of the CTS tree nets (DRT-1231)
 set cf_max [expr {[info exists ::env(RT_CLOCK_MAX_LAYER)] ? $::env(RT_CLOCK_MAX_LAYER) : $::env(RT_MAX_LAYER)}]
-if { [info exists ::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)] && $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER) != "" } {
-    puts "\[INFO\] clock-first routing: clock layers $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)-$cf_max"
-    set_routing_layers -signal $::env(RT_MIN_LAYER)-$::env(RT_MAX_LAYER) -clock $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)-$cf_max
-}
 
 set block [ord::get_db_block]
 set names {}
@@ -51,7 +45,7 @@ if { [info exists ::env(FABULOUS_CLOCK_STRIP_FENCE)] && $::env(FABULOUS_CLOCK_ST
     }
     set margin [expr {int($::env(FABULOUS_CLOCK_STRIP_FENCE) * [$block getDbUnitsPerMicron])}]
 }
-set cf_min [expr {[info exists ::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)] && $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER) != "" ? $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER) : [expr {[info exists ::env(RT_CLOCK_MIN_LAYER)] ? $::env(RT_CLOCK_MIN_LAYER) : $::env(RT_MIN_LAYER)}]}]
+set cf_min [expr {[info exists ::env(RT_CLOCK_MIN_LAYER)] ? $::env(RT_CLOCK_MIN_LAYER) : $::env(RT_MIN_LAYER)}]
 set iters [expr {[info exists ::env(GRT_OVERFLOW_ITERS)] ? $::env(GRT_OVERFLOW_ITERS) : 50}]
 
 # Route NETS (names) alone: global routing, then detailed routing up to the clock max layer
@@ -120,10 +114,6 @@ if { [llength $strips] } {
             if { [[lindex $d 0] getName] == $name } { set x1 [expr {$x1 == "" ? [lindex $d 4] : max($x1, [lindex $d 4])}] }
         }
         clock_strip_draw $block [$block findNet $name] $x1
-        # kept through the main global and detailed routing, removed by FABulous.ClockStripCheck
-        if { $::env(FABULOUS_CLOCK_STRIP_KEEPOUT) > 0 } {
-            clock_strip_keepout_add $block [$block findNet $name] $::env(FABULOUS_CLOCK_STRIP_KEEPOUT)
-        }
     }
     if { $open } {
         puts "\[ERROR\] clock-first routing: $open drop(s) not routed"

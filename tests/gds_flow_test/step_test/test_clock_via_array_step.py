@@ -37,7 +37,6 @@ def test_get_command(
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=widen,
         FABULOUS_CLOCK_VIA_ARRAY_SWEEP=sweep,
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=True,
-        FABULOUS_DRT_TOP_LAYER=None,
     )
     step = FABulousClockViaArray(config, mock_state)
     step.config = config
@@ -69,7 +68,6 @@ def test_get_command_needs_ports(
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=[],
         FABULOUS_CLOCK_VIA_ARRAY_SWEEP=[],
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=True,
-        FABULOUS_DRT_TOP_LAYER=None,
     )
     step = FABulousClockViaArray(config, mock_state)
     step.config = config
@@ -77,16 +75,12 @@ def test_get_command_needs_ports(
         step.get_command()
 
 
-@pytest.mark.parametrize(
-    ("repair", "top", "ok"),
-    [(False, None, False), (True, None, True), (False, "TopMetal1", True)],
-)
+@pytest.mark.parametrize(("repair", "ok"), [(False, False), (True, True)])
 def test_get_command_needs_fixed_aware_routing(
     mock_config: Config,
     mock_state: State,
     mocker: MockerFixture,
     repair: bool,
-    top: str | None,
     ok: bool,
 ) -> None:
     """Without the detailed routing wrapper the arrays would be routed away."""
@@ -100,7 +94,6 @@ def test_get_command_needs_fixed_aware_routing(
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=[],
         FABULOUS_CLOCK_VIA_ARRAY_SWEEP=[],
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=repair,
-        FABULOUS_DRT_TOP_LAYER=top,
     )
     step = FABulousClockViaArray(config, mock_state)
     step.config = config

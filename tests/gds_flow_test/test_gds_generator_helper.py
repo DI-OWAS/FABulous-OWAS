@@ -409,63 +409,36 @@ class TestGetRoutingObstructions:
         for item in expected_contains:
             assert item in result
 
-    @pytest.mark.parametrize(
-        ("overrides", "expected_contains"),
-        [
-            pytest.param(
-                {},
-                [
-                    # half of 0.14 (M1) / 0.20 (M2) outside all four edges
-                    ("M1", Decimal(0), Decimal("-0.21"), 100, Decimal("-0.07")),
-                    ("M1", Decimal(0), Decimal("100.07"), 100, Decimal("100.21")),
-                    ("M1", Decimal("-0.21"), Decimal(0), Decimal("-0.07"), 100),
-                    ("M1", Decimal("100.07"), Decimal(0), Decimal("100.21"), 100),
-                    ("M2", Decimal("-0.38"), Decimal(0), Decimal("-0.10"), 100),
-                    ("M2", Decimal(0), Decimal("100.10"), 100, Decimal("100.38")),
-                    # no spacing in the LEF: at the edge
-                    ("M3", Decimal(0), Decimal("-0.14"), 100, Decimal(0)),
-                ],
-                id="half_spacing_default",
-            ),
-            pytest.param(
-                {
-                    "FABULOUS_EDGE_OBS_OFFSET": {"M1": 0, "M3": "0.05"},
-                    "FABULOUS_SIDE_EDGE_OBS_OFFSET": {"M2": "0.3"},
-                },
-                [
-                    ("M1", Decimal(0), Decimal("-0.14"), 100, Decimal(0)),
-                    ("M1", Decimal("-0.14"), Decimal(0), Decimal(0), 100),
-                    ("M2", Decimal("-0.58"), Decimal(0), Decimal("-0.3"), 100),
-                    ("M2", Decimal(0), Decimal("-0.38"), 100, Decimal("-0.10")),
-                    ("M3", Decimal(0), Decimal("-0.19"), 100, Decimal("-0.05")),
-                ],
-                id="overrides",
-            ),
-        ],
-    )
     def test_edge_offsets_from_tech_lef(
         self,
         sample_tracks_file: Path,
         sample_tech_lef: Path,
         mock_config: MagicMock,
-        overrides: dict[str, Any],
-        expected_contains: list[tuple[str, Any, Any, Any, Any]],
     ) -> None:
-        """Edge obstructions move out by half the tech LEF min spacing, or overrides."""
+        """Edge obstructions move out by half the tech LEF min spacing."""
         _obs_config(
             mock_config,
             sample_tracks_file,
             {
                 "TECH_LEFS": {"nom_*": sample_tech_lef},
                 "DEFAULT_CORNER": "nom_tt_025C_1v80",
-                **overrides,
             },
         )
 
         result = get_routing_obstructions(mock_config)
 
         assert len(result) == 12
-        for item in expected_contains:
+        for item in [
+            # half of 0.14 (M1) / 0.20 (M2) outside all four edges
+            ("M1", Decimal(0), Decimal("-0.21"), 100, Decimal("-0.07")),
+            ("M1", Decimal(0), Decimal("100.07"), 100, Decimal("100.21")),
+            ("M1", Decimal("-0.21"), Decimal(0), Decimal("-0.07"), 100),
+            ("M1", Decimal("100.07"), Decimal(0), Decimal("100.21"), 100),
+            ("M2", Decimal("-0.38"), Decimal(0), Decimal("-0.10"), 100),
+            ("M2", Decimal(0), Decimal("100.10"), 100, Decimal("100.38")),
+            # no spacing in the LEF: at the edge
+            ("M3", Decimal(0), Decimal("-0.14"), 100, Decimal(0)),
+        ]:
             assert item in result
 
     def test_get_routing_obstructions_invalid_format(

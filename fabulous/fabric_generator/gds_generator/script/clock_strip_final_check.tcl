@@ -5,7 +5,6 @@ source [file join [file dirname [info script]] clock_strip.tcl]
 read_current_odb
 set block [ord::get_db_block]
 set bad {}
-set removed {}
 foreach port $::env(FABULOUS_CLOCK_PORTS) {
     set bterm [$block findBTerm $port]
     if { $bterm == "NULL" } { continue }
@@ -15,12 +14,6 @@ foreach port $::env(FABULOUS_CLOCK_PORTS) {
     # -2: wiring on the strip layer off the strip line (a jog or a stub), never allowed
     set r [clock_strip_check $block $net]
     if { $r == -2.0 || $r > $::env(FABULOUS_CLOCK_STRIP_MAX_GAP) } { lappend bad [$net getName] }
-    # the keep-out of FABulous.ClockFirstRouting ends with the routing
-    if { $::env(FABULOUS_CLOCK_STRIP_KEEPOUT) > 0 && [clock_strip_ends $net] != ""
-         && [lsearch -exact $removed [$net getName]] < 0 } {
-        clock_strip_keepout_remove $block $net $::env(FABULOUS_CLOCK_STRIP_KEEPOUT)
-        lappend removed [$net getName]
-    }
 }
 if { [llength [lsort -unique $bad]] } {
     if { $::env(FABULOUS_CLOCK_STRIP_CHECK_FAIL) } {
