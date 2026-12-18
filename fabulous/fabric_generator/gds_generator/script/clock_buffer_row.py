@@ -20,9 +20,9 @@ Use even offsets: neighbouring rows share a rail. Diodes stay in the strip row.
 rows: a buffer stacked under another needs its drop through the other one's pin column,
 and the detailed router left such drops open.
 
---at-output-pin / --at-input-pin: place each instance next to the tile pin on its output
-(or input) net, in the row of the pin centre, against the pin's die edge. Used for the
-fishbone row drivers (one buffer per row at its own clock pin).
+--at-input-pin: place each instance next to the tile pin on its input net, in the row
+of the pin centre, against the pin's die edge. Used for the fishbone row drivers (one
+buffer per row at its own clock pin).
 
 --row-search N: if the target row is full, try the N rows nearest to the target y.
 
@@ -130,12 +130,6 @@ def _row_at(rows, y):  # noqa: ANN001, ANN202
     help="Instance name glob of a clock buffer to move.",
 )
 @click.option(
-    "--at-output-pin",
-    is_flag=True,
-    default=False,
-    help="Place each buffer next to the pin its output net drives.",
-)
-@click.option(
     "--at-input-pin",
     is_flag=True,
     default=False,
@@ -192,7 +186,6 @@ def main(
     reader: OdbReaderLike,
     clock_ports: tuple[str, ...],
     patterns: tuple[str, ...],
-    at_output_pin: bool,
     at_input_pin: bool,
     at_sink_centroid: bool,
     row_offsets: str,
@@ -208,14 +201,9 @@ def main(
     rows = list(block.getRows())
     die = block.getDieArea()
 
-    if at_output_pin and at_input_pin:
-        raise SystemExit(
-            "clock_buffer_row: --at-output-pin and --at-input-pin exclude each other"
-        )
-    at_pin = at_output_pin or at_input_pin
     y_pin = None
     y_by_net = {}  # clock port net -> its pin y (supertiles: one strip per row)
-    if not at_pin:
+    if not at_input_pin:
         ys = []
         for port in clock_ports:
             bt = block.findBTerm(port)
@@ -232,10 +220,10 @@ def main(
 
     power = []
     if power_clearance is not None:
-        if at_pin or min_layer is None:
+        if at_input_pin or min_layer is None:
             raise SystemExit(
                 "clock_buffer_row: --power-clearance needs --min-layer, "
-                "not --at-output-pin or --at-input-pin"
+                "not --at-input-pin"
             )
         strip_layer = _pin_layer(block.findBTerm(y_by_net[next(iter(y_by_net))][1]))
         power = _power_wires(block, min_layer, strip_layer)
@@ -266,7 +254,7 @@ def main(
     ]
     if not targets:
         raise SystemExit(f"clock_buffer_row: no instance matches {list(patterns)}")
-    if at_pin:
+    if at_input_pin:
         plan = []
         for inst in targets:
             outs = [
@@ -277,18 +265,15 @@ def main(
             if not outs:  # e.g. an antenna diode named after the buffer pin
                 info(f"clock_buffer_row: {inst.getName()} has no output, skipped")
                 continue
-            terms = outs
-            if at_input_pin:
-                terms = [
-                    it for it in inst.getITerms() if it.isInputSignal() and it.getNet()
-                ]
+            terms = [
+                it for it in inst.getITerms() if it.isInputSignal() and it.getNet()
+            ]
             pins = [bt for it in terms for bt in it.getNet().getBTerms()]
             centres = [c for c in (_pin_centre(bt) for bt in pins) if c]
             if not centres:
-                side = "input" if at_input_pin else "output"
                 raise SystemExit(
                     f"clock_buffer_row: {inst.getName()} has no tile pin "
-                    f"on its {side} net"
+                    "on its input net"
                 )
             plan.append((inst, centres[0], pins[0].getName()))
     else:

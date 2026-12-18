@@ -345,21 +345,11 @@ class FABulousClockBufferRow(OdbpyStep):
             default=False,
         ),
         Variable(
-            "FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN",
-            bool,
-            "Place each buffer next to the tile pin its output drives (row of that "
-            "pin, against its edge) instead of under the first clock pin with x "
-            "kept. For fishbone row drivers: each buffer sits at its own strip pin, "
-            "so the strip is driven without a long lower-metal route.",
-            default=False,
-        ),
-        Variable(
             "FABULOUS_CLOCK_BUFFER_AT_INPUT_PIN",
             bool,
             "Place each buffer next to the tile pin on its input net (row of that "
             "pin, against its edge). For fishbone row drivers: the pin net seen by "
-            "the top-level clock tree stays short. Excludes "
-            "FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN.",
+            "the top-level clock tree stays short.",
             default=False,
         ),
         Variable(
@@ -398,7 +388,7 @@ class FABulousClockBufferRow(OdbpyStep):
         Variable(
             "FABULOUS_CLOCK_BUFFER_GAP_SITES",
             int,
-            "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN or _AT_INPUT_PIN: free sites "
+            "With FABULOUS_CLOCK_BUFFER_AT_INPUT_PIN: free sites "
             "between the moved buffer and the antenna diodes moved beside it. They are "
             "FIRM, so detailed placement cannot shift them apart: use at least twice "
             "DPL_CELL_PADDING.",
@@ -430,12 +420,6 @@ class FABulousClockBufferRow(OdbpyStep):
             clearance = self.config["FABULOUS_CLOCK_BUFFER_POWER_CLEARANCE"]
             args += ["--power-clearance", str(clearance)]
             args += ["--min-layer", self.config["RT_MIN_LAYER"]]
-        if self.config["FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN"]:
-            args += [
-                "--at-output-pin",
-                "--gap-sites",
-                str(self.config["FABULOUS_CLOCK_BUFFER_GAP_SITES"]),
-            ]
         if self.config["FABULOUS_CLOCK_BUFFER_AT_INPUT_PIN"]:
             gap = str(self.config["FABULOUS_CLOCK_BUFFER_GAP_SITES"])
             args += ["--at-input-pin", "--gap-sites", gap]
