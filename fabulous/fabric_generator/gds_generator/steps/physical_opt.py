@@ -20,7 +20,13 @@ from typing import Literal, Optional
 from librelane.config.variable import Variable
 from librelane.logging.logger import warn
 from librelane.steps.odb import AddRoutingObstructions, OdbpyStep
-from librelane.steps.openroad import DetailedPlacement, DetailedRouting, OpenROADStep
+from librelane.steps.openroad import (
+    DetailedPlacement,
+    DetailedRouting,
+    OpenROADStep,
+    RepairDesignPostGPL,
+    ResizerStep,
+)
 from librelane.steps.step import Step
 
 from fabulous.fabric_generator.gds_generator.steps.timed_detailed_routing import (
@@ -779,3 +785,102 @@ class FABulousClockNetDiode(OdbpyStep):
         for port in _clock_ports(self.config):
             args += ["--clock-port", port]
         return super().get_command() + args
+
+
+# DESIGN_REPAIR_* settings the targeted repair script reads, as LibreLane declares them
+_TARGETED_REPAIR_DESIGN_VARS = [
+    v
+    for v in RepairDesignPostGPL.config_vars
+    if v.name
+    in {
+        "DESIGN_REPAIR_BUFFER_INPUT_PORTS",
+        "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS",
+        "DESIGN_REPAIR_REMOVE_BUFFERS",
+        "DESIGN_REPAIR_TIE_FANOUT",
+        "DESIGN_REPAIR_TIE_SEPARATION",
+        "DESIGN_REPAIR_MAX_SLEW_PCT",
+    }
+]
+
+
+@Step.factory.register()
+class FABulousTargetedRepair(ResizerStep):
+    """Repair slew and fanout of selected nets after global placement.
+
+    An alternative to `OpenROAD.RepairDesignPostGPL` for tiles where `repair_design`
+    changes too much: it cannot be limited to selected nets and buffers every net
+    above the liberty `default_max_fanout`. This step selects the nets whose driver
+    slew exceeds `MAX_TRANSITION_CONSTRAINT` less `DESIGN_REPAIR_MAX_SLEW_PCT`, or
+    whose fanout exceeds `FABULOUS_TARGETED_REPAIR_MAX_FANOUT`. It never touches
+    `RSZ_DONT_TOUCH_RX` matches, nets without a driving cell pin and drivers in
+    `FABULOUS_TARGETED_REPAIR_SKIP_CELLS`. Each selected driver is swapped by
+    `FABULOUS_TARGETED_REPAIR_UPSIZE`, or else gets one
+    `FABULOUS_TARGETED_REPAIR_BUFFER` after it. Placement is legalised afterwards.
+    """
+
+    id = "FABulous.TargetedRepair"
+    name = "Targeted Repair (Post-Global Placement)"
+
+    config_vars = (
+        ResizerStep.config_vars
+        + _TARGETED_REPAIR_DESIGN_VARS
+        + [
+            Variable(
+                "FABULOUS_TARGETED_REPAIR_MAX_FANOUT",
+                Optional[int],  # noqa: UP045 librelane issue
+                "Nets with more sinks (cell inputs and output ports) are repaired. "
+                "Required when the step runs.",
+                default=None,
+            ),
+            Variable(
+                "FABULOUS_TARGETED_REPAIR_UPSIZE",
+                Optional[dict[str, str]],  # noqa: UP045 librelane issue
+                "Driver cell to its stronger, pin-compatible replacement. Drivers "
+                "without an entry get a buffer instead. Required when the step runs.",
+                default=None,
+            ),
+            Variable(
+                "FABULOUS_TARGETED_REPAIR_BUFFER",
+                Optional[str],  # noqa: UP045 librelane issue
+                "Buffer inserted after drivers without an upsize entry, as "
+                "`cell/input_pin/output_pin`. Required when the step runs.",
+                default=None,
+            ),
+            Variable(
+                "FABULOUS_TARGETED_REPAIR_SKIP_CELLS",
+                list[str],
+                "Glob patterns of driver cells that are never repaired (for example "
+                "configuration latches or cells that are already strong).",
+                default=[],
+            ),
+        ]
+    )
+
+    def get_script_path(self) -> str:
+        """Get the path to the targeted repair script."""
+        return _script("targeted_repair.tcl")
+
+    def prepare_env(self, env: dict, state: object) -> dict:
+        """Pass the fanout limit, upsize table, buffer and skipped cells on."""
+        env = super().prepare_env(env, state)
+        for name in (
+            "FABULOUS_TARGETED_REPAIR_MAX_FANOUT",
+            "FABULOUS_TARGETED_REPAIR_UPSIZE",
+            "FABULOUS_TARGETED_REPAIR_BUFFER",
+        ):
+            if self.config[name] is None:
+                raise ValueError(f"{self.id}: {name} is not set")
+        env["FABULOUS_TARGETED_REPAIR_MAX_FANOUT"] = str(
+            self.config["FABULOUS_TARGETED_REPAIR_MAX_FANOUT"]
+        )
+        env["FABULOUS_TARGETED_REPAIR_UPSIZE"] = " ".join(
+            f"{cell} {stronger}"
+            for cell, stronger in self.config["FABULOUS_TARGETED_REPAIR_UPSIZE"].items()
+        )
+        env["FABULOUS_TARGETED_REPAIR_BUFFER"] = self.config[
+            "FABULOUS_TARGETED_REPAIR_BUFFER"
+        ]
+        env["FABULOUS_TARGETED_REPAIR_SKIP_CELLS"] = " ".join(
+            self.config["FABULOUS_TARGETED_REPAIR_SKIP_CELLS"]
+        )
+        return env
