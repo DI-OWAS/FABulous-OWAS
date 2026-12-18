@@ -187,7 +187,12 @@ def get_layer_min_spacing(config: Config) -> dict[str, Decimal]:
     Returns
     -------
     dict[str, Decimal]
-        Minimum spacing (um) per routing layer; empty if no tech LEF matches.
+        Minimum spacing (um) per routing layer; empty without TECH_LEFS.
+
+    Raises
+    ------
+    FlowException
+        If not exactly one tech LEF matches DEFAULT_CORNER.
     """
     tech_lefs = config.get("TECH_LEFS") or {}
     corner = config.get("DEFAULT_CORNER")
@@ -195,11 +200,10 @@ def get_layer_min_spacing(config: Config) -> dict[str, Decimal]:
         return {}
     lefs = [tech_lefs[k] for k in Filter(tech_lefs).get_matching_wildcards(corner)]
     if len(lefs) != 1:
-        warn(
+        raise FlowException(
             f"Expected exactly one tech LEF for corner {corner}, got {len(lefs)}: "
-            "tile edge obstructions use no spacing offset."
+            "the tile edge obstructions need its layer spacing"
         )
-        return {}
     return parse_lef_min_spacing(Path(lefs[0]))
 
 

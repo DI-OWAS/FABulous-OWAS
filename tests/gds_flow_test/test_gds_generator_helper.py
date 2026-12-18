@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from librelane.config.config import Config
+from librelane.flows.flow import FlowException
 from librelane.state.state import State
 from pytest_mock import MockerFixture
 
@@ -337,25 +338,32 @@ class TestParseLefMinSpacing:
             "M2": Decimal("0.20"),
         }
 
-    @pytest.mark.parametrize(
-        ("corner", "expected"),
-        [
-            pytest.param("nom_tt_025C_1v80", {"M1": Decimal("0.14")}, id="match"),
-            pytest.param("max_ss_100C_1v60", {}, id="no_match"),
-        ],
-    )
     def test_tech_lef_by_default_corner(
-        self,
-        sample_tech_lef: Path,
-        mock_config: MagicMock,
-        corner: str,
-        expected: dict[str, Decimal],
+        self, sample_tech_lef: Path, mock_config: MagicMock
     ) -> None:
         """The tech LEF is the TECH_LEFS entry matching DEFAULT_CORNER."""
-        values = {"TECH_LEFS": {"nom_*": sample_tech_lef}, "DEFAULT_CORNER": corner}
+        values = {
+            "TECH_LEFS": {"nom_*": sample_tech_lef},
+            "DEFAULT_CORNER": "nom_tt_025C_1v80",
+        }
         mock_config.get.side_effect = lambda key, default=None: values.get(key, default)
-        result = get_layer_min_spacing(mock_config)
-        assert {k: v for k, v in result.items() if k == "M1"} == expected
+        assert get_layer_min_spacing(mock_config)["M1"] == Decimal("0.14")
+
+    @pytest.mark.parametrize(
+        "tech_lefs",
+        [
+            pytest.param({"nom_*": "a.lef"}, id="no_match"),
+            pytest.param({"max_*": "a.lef", "max_ss*": "b.lef"}, id="two_match"),
+        ],
+    )
+    def test_tech_lef_not_unique_fails(
+        self, mock_config: MagicMock, tech_lefs: dict[str, str]
+    ) -> None:
+        """No silent zero edge offset when the corner selects no or several LEFs."""
+        values = {"TECH_LEFS": tech_lefs, "DEFAULT_CORNER": "max_ss_100C_1v60"}
+        mock_config.get.side_effect = lambda key, default=None: values.get(key, default)
+        with pytest.raises(FlowException, match="exactly one tech LEF"):
+            get_layer_min_spacing(mock_config)
 
 
 class TestGetRoutingObstructions:
