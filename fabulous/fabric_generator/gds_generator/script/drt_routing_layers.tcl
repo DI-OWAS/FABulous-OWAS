@@ -7,8 +7,7 @@
 # wire is saved on a temporary net, the net is ROUTED for the call, then the wire is restored and
 # the net FIXED again; if the repair connected a diode to it, it stays ROUTED for the next round.
 #
-# detailed_route: FABULOUS_DRT_TOP_LAYER raises the signal maximum (tiles whose clock strip is
-# above RT_MAX_LAYER), and tagged clock strips are made FIXED.
+# detailed_route: the tagged clock nets are made FIXED.
 rename repair_antennas fabulous_drt_repair_antennas
 proc repair_antennas {args} {
     source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
@@ -37,17 +36,8 @@ proc repair_antennas {args} {
     }
     return $result
 }
-# Installed unconditionally and decided per call: the step variables only exist after drt.tcl
-# sources io.tcl, so a check at load time sees none of them. -top_routing_layer is rejected
-# (DRT-0510): DRT takes its range from set_routing_layers (guides outside it: DRT-0155).
 rename detailed_route fabulous_detailed_route
 proc detailed_route {args} {
-    if { [info exists ::env(FABULOUS_DRT_TOP_LAYER)] && $::env(FABULOUS_DRT_TOP_LAYER) != "" } {
-        set clk_min [expr {[info exists ::env(RT_CLOCK_MIN_LAYER)] ? $::env(RT_CLOCK_MIN_LAYER) : $::env(RT_MIN_LAYER)}]
-        set clk_max [expr {[info exists ::env(RT_CLOCK_MAX_LAYER)] ? $::env(RT_CLOCK_MAX_LAYER) : $::env(RT_MAX_LAYER)}]
-        puts "\[INFO\] detailed routing up to $::env(FABULOUS_DRT_TOP_LAYER) (FABULOUS_DRT_TOP_LAYER)"
-        set_routing_layers -signal $::env(RT_MIN_LAYER)-$::env(FABULOUS_DRT_TOP_LAYER) -clock $clk_min-$clk_max
-    }
     # clock nets tagged by FABulous.ClockFirstRouting (strips) or FABulous.ClockViaArray:
     # FIXED, so no round reroutes them
     foreach net [[ord::get_db_block] getNets] {

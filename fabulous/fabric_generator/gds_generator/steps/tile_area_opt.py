@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 from enum import StrEnum
-from typing import Optional, cast
+from typing import cast
 
 from librelane.common import GenericImmutableDict
 from librelane.config.variable import Variable
@@ -38,7 +38,6 @@ from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
     FABulousClockPinLayer,
     FABulousClockViaArray,
     FABulousCoreRows,
-    FABulousFixPortDiodes,
     FABulousImprovePlacement,
     FABulousLoadCells,
     FABulousPortDiodesAtPins,
@@ -137,22 +136,6 @@ var = [
         default=Decimal(0),
     ),
     Variable(
-        "FABULOUS_EDGE_OBS_OFFSET",
-        Optional[dict[str, Decimal]],  # noqa: UP045 librelane issue
-        "Per routing layer, how far (um) the routing obstruction along all four "
-        "tile edges starts outside the die. Default for layers not given: half the "
-        "layer's minimum spacing from the tech LEF (abutted tiles keep one full "
-        "spacing between their wires). 0 puts the obstruction at the edge.",
-        default=None,
-    ),
-    Variable(
-        "FABULOUS_SIDE_EDGE_OBS_OFFSET",
-        Optional[dict[str, Decimal]],  # noqa: UP045 librelane issue
-        "Per routing layer, overrides FABULOUS_EDGE_OBS_OFFSET for the west and east "
-        "tile edges only.",
-        default=None,
-    ),
-    Variable(
         "FABULOUS_BASE_OPTIMISATION_ITERATION_START",
         int,
         "The base iteration number to start from for optimisations.",
@@ -222,7 +205,6 @@ class TileAreaOptimisation(WhileStep):
         FABulousClockNDR,
         FABulousClockPinLayer,
         FABulousClockPassThrough,
-        FABulousFixPortDiodes,
         FABulousPortDiodesAtPins,
         FABulousClockNetDiode,
         FABulousLoadCells,

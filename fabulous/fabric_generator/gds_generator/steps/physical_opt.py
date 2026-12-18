@@ -7,8 +7,7 @@ None of these steps is part of the default tile flow. A tile enables them throug
       "+OpenROAD.DetailedPlacement": FABulous.ImprovePlacement
       "-OpenROAD.GlobalRouting": FABulous.ClockNDR
       "+Odb.ApplyDEFTemplate": FABulous.ClockPinLayer
-      "+FABulous.DiodesOnPorts": FABulous.FixPortDiodes
-      "+FABulous.FixPortDiodes": FABulous.ClockNetDiode
+      "+FABulous.DiodesOnPorts": FABulous.ClockNetDiode
       "+Odb.ManualGlobalPlacement": FABulous.ClockBufferRow
       "+FABulous.ClockBufferRow": FABulous.LoadCells
       "+OpenROAD.Floorplan": FABulous.CoreRows
@@ -32,7 +31,7 @@ from fabulous.fabric_generator.gds_generator.steps.timed_detailed_routing import
 _DRT_WRAPPER_VARS = [
     v
     for v in FABulousDetailedRoutingTimed.config_vars
-    if v.name in ("FABULOUS_DRT_REPAIR_ROUTING_LAYERS", "FABULOUS_DRT_TOP_LAYER")
+    if v.name == "FABULOUS_DRT_REPAIR_ROUTING_LAYERS"
 ]
 
 
@@ -61,12 +60,6 @@ class FABulousImprovePlacement(DetailedPlacement):
             int,
             "Random seed for improve_placement.",
             default=1,
-        ),
-        Variable(
-            "FABULOUS_DPO_MAX_DISPLACEMENT",
-            int,
-            "Maximum displacement in placement sites; 0 keeps the tool default.",
-            default=0,
         ),
     ]
 
@@ -134,19 +127,12 @@ class FABulousClockNDR(OpenROADStep):
             default=2,
         ),
         Variable(
-            "FABULOUS_CLOCK_NDR_SPINE_ONLY",
-            bool,
-            "Shorthand for FABULOUS_CLOCK_NDR_SCOPE: spine (only the clock nets with "
-            "a tile input pin, from the clock input to the buffers).",
-            default=False,
-        ),
-        Variable(
             "FABULOUS_CLOCK_NDR_SCOPE",
-            Literal["all", "spine", "leaf"] | None,
+            Literal["all", "spine", "leaf"],
             "Clock nets that get the rule: all; spine (nets with a tile input pin); "
             "leaf (nets without any tile pin, i.e. the leaf buffer outputs to the "
-            "flip-flops). Default: spine if FABULOUS_CLOCK_NDR_SPINE_ONLY, else all.",
-            default=None,
+            "flip-flops).",
+            default="all",
         ),
         Variable(
             "FABULOUS_CLOCK_NDR_LAYERS",
@@ -165,10 +151,7 @@ class FABulousClockNDR(OpenROADStep):
         """Pass the clock ports, the net scope and the layers to the script."""
         env = super().prepare_env(env, state)
         env["FABULOUS_CLOCK_PORTS"] = " ".join(_clock_ports(self.config))
-        scope = self.config["FABULOUS_CLOCK_NDR_SCOPE"]
-        if scope is None:
-            scope = "spine" if self.config["FABULOUS_CLOCK_NDR_SPINE_ONLY"] else "all"
-        env["FABULOUS_CLOCK_NDR_SCOPE"] = scope
+        env["FABULOUS_CLOCK_NDR_SCOPE"] = self.config["FABULOUS_CLOCK_NDR_SCOPE"]
         env["FABULOUS_CLOCK_NDR_LAYERS"] = " ".join(
             self.config["FABULOUS_CLOCK_NDR_LAYERS"] or []
         )
@@ -455,17 +438,6 @@ class FABulousClockBufferRow(OdbpyStep):
         return super().get_command() + args
 
 
-_CLOCK_STRIP_KEEPOUT = Variable(
-    "FABULOUS_CLOCK_STRIP_KEEPOUT",
-    int,
-    "Routing tracks of the strip layer kept free above and below each clock "
-    "strip, die wide, from FABulous.ClockFirstRouting to FABulous.ClockStripCheck, "
-    "so signals do not run at minimum spacing along the strip and couple onto the "
-    "clock. 0: no keep-out.",
-    default=0,
-)
-
-
 @Step.factory.register()
 class FABulousClockFirstRouting(OpenROADStep):
     """Route the clock-port nets alone, before global and detailed routing of all nets.
@@ -484,15 +456,6 @@ class FABulousClockFirstRouting(OpenROADStep):
 
     config_vars = DetailedRouting.config_vars + [
         Variable(
-            "FABULOUS_CLOCK_FIRST_MIN_LAYER",
-            str | None,
-            "Lowest clock routing layer for this step only (e.g. Metal4, so the "
-            "strip stays on the pin layer). Tiles with a CTS tree must not raise "
-            "RT_CLOCK_MIN_LAYER instead: the tree nets then lose pin access "
-            "(DRT-1231).",
-            default=None,
-        ),
-        Variable(
             "FABULOUS_CLOCK_STRIP_FENCE",
             Decimal | None,
             "Fence for this step: the layers between RT_MIN_LAYER and the clock max "
@@ -508,7 +471,6 @@ class FABulousClockFirstRouting(OpenROADStep):
             "rip them up in its repair iterations.",
             default=True,
         ),
-        _CLOCK_STRIP_KEEPOUT,
         Variable(
             "FABULOUS_CLOCK_FIRST_PORTS",
             list[str] | None,
@@ -539,9 +501,9 @@ class FABulousClockViaArray(OdbpyStep):
     Fishbone clock: one via stack from the row driver's output pin to the strip carries
     the whole row's clock current. Each via of the nets becomes a block via of the PDK's
     via generation rule for its cut layer, and the nets are made FIXED for the detailed
-    routing. Insert after `FABulous.ClockFirstRouting`, which routes these nets. The
-    detailed routing must use drt_routing_layers.tcl (FABULOUS_DRT_REPAIR_ROUTING_LAYERS
-    or FABULOUS_DRT_TOP_LAYER), otherwise it reroutes the nets with single cuts.
+    routing. Insert after `FABulous.ClockFirstRouting`, which routes these nets. Needs
+    FABULOUS_DRT_REPAIR_ROUTING_LAYERS (drt_routing_layers.tcl), otherwise the detailed
+    routing reroutes the nets with single cuts.
     """
 
     id = "FABulous.ClockViaArray"
@@ -589,14 +551,11 @@ class FABulousClockViaArray(OdbpyStep):
         ports = self.config["FABULOUS_CLOCK_VIA_ARRAY_PORTS"]
         if not ports:
             raise ValueError(f"{self.id}: FABULOUS_CLOCK_VIA_ARRAY_PORTS is not set")
-        if not (
-            self.config["FABULOUS_DRT_REPAIR_ROUTING_LAYERS"]
-            or self.config["FABULOUS_DRT_TOP_LAYER"]
-        ):
+        if not self.config["FABULOUS_DRT_REPAIR_ROUTING_LAYERS"]:
             raise ValueError(
-                f"{self.id}: set FABULOUS_DRT_REPAIR_ROUTING_LAYERS (or "
-                "FABULOUS_DRT_TOP_LAYER), else the detailed routing does not keep the "
-                "nets FIXED and replaces the arrays with single cuts"
+                f"{self.id}: set FABULOUS_DRT_REPAIR_ROUTING_LAYERS, else the detailed "
+                "routing does not keep the nets FIXED and replaces the arrays with "
+                "single cuts"
             )
         args = ["--cuts", str(self.config["FABULOUS_CLOCK_VIA_ARRAY_CUTS"])]
         for port in ports:
@@ -637,7 +596,6 @@ class FABulousClockStripCheck(OpenROADStep):
             "in series with the strip.",
             default=Decimal(0),
         ),
-        _CLOCK_STRIP_KEEPOUT,
     ]
 
     def get_script_path(self) -> str:
@@ -707,41 +665,6 @@ class FABulousClockPassThrough(OdbpyStep):
 
 
 @Step.factory.register()
-class FABulousFixPortDiodes(OdbpyStep):
-    """Place every port diode on the free site nearest to its pin and fix it.
-
-    Insert after `FABulous.DiodesOnPorts`. Keeps the diode's connection to the pin short
-    so it protects against the neighbouring tile's metal when the tiles are abutted.
-    """
-
-    id = "FABulous.FixPortDiodes"
-    name = "Fix Port Diodes at Pins"
-
-    config_vars = [
-        Variable(
-            "FABULOUS_FIX_DIODE_MAX_ROWS",
-            int,
-            "Rows searched away from the pin row (W/E pins) or the edge row (N/S "
-            "pins).",
-            default=4,
-        ),
-    ]
-
-    def get_script_path(self) -> str:
-        """Get the path to the diode fixing script."""
-        return _script("fix_port_diodes.py")
-
-    def get_command(self) -> list[str]:
-        """Pass the diode cell and the search depth to the script."""
-        return super().get_command() + [
-            "--diode-cell",
-            self.config["DIODE_CELL"].split("/")[0],
-            "--max-rows",
-            str(self.config["FABULOUS_FIX_DIODE_MAX_ROWS"]),
-        ]
-
-
-@Step.factory.register()
 class FABulousPortDiodesAtPins(OdbpyStep):
     """Give every output port net exactly one diode, placed and fixed at the pin.
 
@@ -755,7 +678,14 @@ class FABulousPortDiodesAtPins(OdbpyStep):
     id = "FABulous.PortDiodesAtPins"
     name = "Port Diodes at Pins"
 
-    config_vars = FABulousFixPortDiodes.config_vars + [
+    config_vars = [
+        Variable(
+            "FABULOUS_FIX_DIODE_MAX_ROWS",
+            int,
+            "Rows searched away from the pin row (W/E pins) or the edge row (N/S "
+            "pins).",
+            default=4,
+        ),
         Variable(
             "FABULOUS_PORT_DIODE_PORTS",
             str,
@@ -847,71 +777,3 @@ class FABulousClockNetDiode(OdbpyStep):
         for port in _clock_ports(self.config):
             args += ["--clock-port", port]
         return super().get_command() + args
-
-
-@Step.factory.register()
-class FABulousClockTrunkStrap(OdbpyStep):
-    """Widen the fabric-level clock trunk with a strap on the same net (fishbone clock).
-
-    After the detailed routing of the stitched fabric: one wide rectangle on the trunk
-    layer over the longest straight run of the clock net, as special wiring of that net,
-    grown from the trunk edge away from the tiles and kept clear of every other shape on
-    the layer. Insert after `OpenROAD.DetailedRouting` in the fabric flow.
-    """
-
-    id = "FABulous.ClockTrunkStrap"
-    name = "Clock Trunk Strap"
-
-    config_vars = [
-        Variable(
-            "FABULOUS_CLOCK_TRUNK_NET",
-            str,
-            "Fabric-level clock net.",
-            default="UserCLK",
-        ),
-        Variable(
-            "FABULOUS_CLOCK_TRUNK_LAYER",
-            str,
-            "Layer of the trunk and the strap.",
-            default="Metal4",
-        ),
-        Variable(
-            "FABULOUS_CLOCK_TRUNK_WIDTH",
-            Decimal,
-            "Strap width in um.",
-            default=Decimal(8),
-        ),
-        Variable(
-            "FABULOUS_CLOCK_TRUNK_MARGIN",
-            Decimal,
-            "Clearance in um to other shapes on the layer, on top of the layer "
-            "spacing.",
-            default=Decimal("0.4"),
-        ),
-        Variable(
-            "FABULOUS_CLOCK_TRUNK_VIA_PITCH",
-            Decimal,
-            "Pitch in um of the via row where the net's wires cross under the strap "
-            "(0: keep the router's vias).",
-            default=Decimal("0.48"),
-        ),
-    ]
-
-    def get_script_path(self) -> str:
-        """Get the path to the trunk strap script."""
-        return _script("clock_trunk_strap.py")
-
-    def get_command(self) -> list[str]:
-        """Pass net, layer, width and margin to the script."""
-        return super().get_command() + [
-            "--net",
-            self.config["FABULOUS_CLOCK_TRUNK_NET"],
-            "--layer",
-            self.config["FABULOUS_CLOCK_TRUNK_LAYER"],
-            "--width",
-            str(self.config["FABULOUS_CLOCK_TRUNK_WIDTH"]),
-            "--margin",
-            str(self.config["FABULOUS_CLOCK_TRUNK_MARGIN"]),
-            "--via-pitch",
-            str(self.config["FABULOUS_CLOCK_TRUNK_VIA_PITCH"]),
-        ]

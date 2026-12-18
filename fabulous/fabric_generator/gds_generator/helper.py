@@ -205,14 +205,13 @@ def get_layer_min_spacing(config: Config) -> dict[str, Decimal]:
 
 def get_edge_obstruction_offsets(
     config: Config, layer_names: list[str]
-) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+) -> dict[str, Decimal]:
     """Return how far the tile edge obstructions move outward, per routing layer.
 
     Tiles abut, so a wire near a tile edge only has to keep half the layer's minimum
     spacing to the edge: the neighbour tile keeps the other half. The obstruction
     along each edge therefore starts half the minimum spacing (from the tech LEF)
-    outside the die. `FABULOUS_EDGE_OBS_OFFSET` overrides this per layer on all
-    edges, `FABULOUS_SIDE_EDGE_OBS_OFFSET` on the west and east edges only.
+    outside the die.
 
     Parameters
     ----------
@@ -223,8 +222,8 @@ def get_edge_obstruction_offsets(
 
     Returns
     -------
-    tuple[dict[str, Decimal], dict[str, Decimal]]
-        Offsets (um) for the north/south edges and for the west/east edges.
+    dict[str, Decimal]
+        Offset (um) per layer.
     """
     spacing = get_layer_min_spacing(config)
     missing = [n for n in layer_names if n not in spacing]
@@ -233,21 +232,7 @@ def get_edge_obstruction_offsets(
             f"No minimum spacing in the tech LEF for {missing}: their tile edge "
             "obstructions start at the edge (full spacing to the edge)."
         )
-    offsets = {n: spacing.get(n, Decimal(0)) / 2 for n in layer_names}
-    offsets.update(
-        {
-            k: Decimal(str(v))
-            for k, v in (config.get("FABULOUS_EDGE_OBS_OFFSET") or {}).items()
-        }
-    )
-    side_offsets = dict(offsets)
-    side_offsets.update(
-        {
-            k: Decimal(str(v))
-            for k, v in (config.get("FABULOUS_SIDE_EDGE_OBS_OFFSET") or {}).items()
-        }
-    )
-    return offsets, side_offsets
+    return {n: spacing.get(n, Decimal(0)) / 2 for n in layer_names}
 
 
 def get_routing_obstructions(
@@ -290,12 +275,11 @@ def get_routing_obstructions(
 
     zero = Decimal(0)
     # thin obstructions just outside all edges (see get_edge_obstruction_offsets)
-    edge_offset, side_offset = get_edge_obstruction_offsets(config, list(layers))
+    edge_offset = get_edge_obstruction_offsets(config, list(layers))
     for layer_name, layer_data in layers.items():
         x_pitch = layer_data["X"][1]
         y_pitch = layer_data["Y"][1]
         eo = edge_offset[layer_name]
-        so = side_offset[layer_name]
 
         # horizontal obstructions
         parsed_obstructions[layer_name].append((zero, -y_pitch / 2 - eo, width, -eo))
@@ -304,9 +288,9 @@ def get_routing_obstructions(
         )
 
         # vertical obstructions
-        parsed_obstructions[layer_name].append((-x_pitch / 2 - so, zero, -so, height))
+        parsed_obstructions[layer_name].append((-x_pitch / 2 - eo, zero, -eo, height))
         parsed_obstructions[layer_name].append(
-            (width + so, zero, width + so + x_pitch / 2, height)
+            (width + eo, zero, width + eo + x_pitch / 2, height)
         )
 
     # TODO: the layer name and PDN stripe layout are specific to the MLFPGA fabric
