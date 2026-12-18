@@ -15,16 +15,21 @@ Three layers of coverage:
   hardware.
 """
 
+import pickle
 import shutil
 from pathlib import Path
 
 import pytest
 from pytest_mock import MockerFixture
 
+from fabulous.custom_exception import SpecMissMatch
 from fabulous.fabric_cad.gen_bitstream_spec import (
+    CONFIGMEM_HASH_KEY,
     border_rows_have_config_bits,
+    check_configmem_hashes,
     config_mem_csv_path,
     generateBitstreamSpec,
+    write_bitstream_spec,
 )
 from fabulous.fabric_definition.bel import Bel
 from fabulous.fabric_definition.define import Direction
@@ -478,6 +483,10 @@ def test_bitstream_spec_is_deterministic(tmp_path: Path) -> None:
     spec_first = generateBitstreamSpec(first)
     spec_second = generateBitstreamSpec(second)
 
+    # both fabrics sit in one project: their csvs differ only in the recorded path
+    hashes_first = spec_first.pop(CONFIGMEM_HASH_KEY)
+    hashes_second = spec_second.pop(CONFIGMEM_HASH_KEY)
+    assert sorted(hashes_first.values()) == sorted(hashes_second.values())
     assert spec_first == spec_second
     # Guard against a vacuous pass: the tile spec must actually be populated.
     assert spec_first["TileSpecs"]["X0Y0"]
@@ -528,3 +537,34 @@ def test_config_mem_csv_path_of_supertile_without_matrix(
     tile = mocker.Mock(tileDir=tmp_path / "fabric.csv", switch_matrix=None)
     tile.name = "DSP"
     assert config_mem_csv_path(tile) == tmp_path / "Tile" / "DSP" / "DSP_ConfigMem.csv"
+
+
+def test_spec_records_the_configmem_csv_hashes(
+    cli: FABulousREPL, generated_fabric: Fabric
+) -> None:
+    """The spec names each csv by project path, and a changed or lost csv is caught."""
+    spec = generateBitstreamSpec(generated_fabric)
+    recorded = spec[CONFIGMEM_HASH_KEY]
+    assert recorded
+    assert all(not Path(p).is_absolute() for p in recorded)
+    check_configmem_hashes(spec, cli.projectDir)
+    first = cli.projectDir / next(iter(recorded))
+    first.write_text(first.read_text() + "\n")
+    with pytest.raises(SpecMissMatch, match="changed after"):
+        check_configmem_hashes(spec, cli.projectDir)
+    first.unlink()
+    with pytest.raises(SpecMissMatch, match="is gone"):
+        check_configmem_hashes(spec, cli.projectDir)
+
+
+def test_spec_without_hashes_is_not_checked(tmp_path: Path) -> None:
+    """A spec from an older FABulous only warns."""
+    check_configmem_hashes({"TileMap": {}}, tmp_path)
+
+
+def test_write_bitstream_spec(tmp_path: Path) -> None:
+    """bit_gen's pickle and the csv view are written."""
+    spec = {CONFIGMEM_HASH_KEY: {}, "TileSpecs": {"X0Y0": {"A": 1}}}
+    write_bitstream_spec(spec, tmp_path)
+    assert pickle.loads((tmp_path / "bitStreamSpec.bin").read_bytes()) == spec
+    assert (tmp_path / "bitStreamSpec.csv").read_text().splitlines() == ["X0Y0", "A,1"]

@@ -29,9 +29,11 @@ from cmd2.annotated import Argument, ArgumentBlock, Option
 from loguru import logger
 
 from fabulous.custom_exception import CommandError
+from fabulous.fabric_cad.gen_bitstream_spec import write_bitstream_spec
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import OptMode
 from fabulous.fabulous_repl.command_set_base import (
     CMD_FABRIC_FLOW,
+    META_DATA_DIR,
     ReplCommandSet,
 )
 from fabulous.fabulous_settings import get_context, is_pdk_config_set
@@ -449,6 +451,10 @@ class MacroFlowCommandSet(ReplCommandSet):
             frm=resume.frm,
             run_tag=resume.run_tag,
             last_run=resume.last_run,
+        )
+        # the stitch checked the tile csvs against the macros: the spec follows them
+        write_bitstream_spec(
+            repl.fabulousAPI.genBitStreamSpec(), repl.projectDir / META_DATA_DIR
         )
 
     @with_annotated(
