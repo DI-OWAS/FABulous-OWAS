@@ -1,11 +1,9 @@
 """ConfigMem remap rounds around the tile macro flow (`FABULOUS_CONFIGMEM_REMAP`).
 
-The frame-bit order of a tile (`<tile>_ConfigMem.csv`) is a build output: starting from
-FABulous's default order, each round regenerates `<tile>_ConfigMem.v` from the csv, runs
-the tile flow up to global placement (`FABULOUS_PLACEMENT_PROBE`) and remaps the csv on
-that placement. The measured order with the shortest frame wiring is kept, and the
-full flow runs on it. The csv, the ConfigMem HDL and their sha256 go into
-`final_views/configmem/`, so the bitstream specification can be checked against the
+Each round regenerates `<tile>_ConfigMem.v` from the csv, runs the tile flow up to
+global placement and remaps the csv on that placement. The measured order with the
+shortest frame wiring is kept for the full flow. Csv, ConfigMem HDL and their sha256
+go into `final_views/configmem/`, so the bitstream spec can be checked against the
 hardened tile.
 """
 

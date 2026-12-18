@@ -11,15 +11,13 @@ of the widest array pad on that layer. On the `--sweep` layers each wire segment
 drawn as the array pad swept along it: a jog across a column is as wide as the column
 is long, so it carries the current of all cuts.
 
-A via on a pin (the buffer output) is moved to the nearest spot where the array's pad
-lies inside one of the pin's shapes (the router puts the cut on a track, off a finger's
-centre or on a bar too narrow for the pad), with a short wire on the upper layer back to
-the router's point. The router's min-area patches
-at a replaced via are dropped: the array pad meets the area rule by itself. The decoder
-cannot return patch geometry to Python, so a patch anywhere else stops the script.
-A pad narrower than its layer's minimum width (the TopVia1 column on TopMetal1) is
-patched to that width, and a gap below the layer's spacing between a pad and another
-pad or wire of the net (a moved via next to the wire up to the next via) is filled.
+A via on a pin (the buffer output) moves to the nearest spot where the array's pad lies
+inside one of the pin's shapes (the router's track point may be off a finger's centre),
+with a short wire on the upper layer back to the router's point. The router's min-area
+patches at a replaced via are dropped (the pad meets the area rule); the decoder cannot
+return patch geometry to Python, so a patch anywhere else stops the script. A pad
+narrower than its layer's minimum width is patched to that width, and a gap below the
+layer's spacing between a pad and another pad or wire of the net is filled.
 
 The wires are written FIXED, so the detailed router neither rips them up nor repairs
 around them: it takes a net's wire type from the first path of its wire (as for the

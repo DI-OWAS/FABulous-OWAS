@@ -1,47 +1,35 @@
 """OpenDB script: move the clock buffers into the cell row under the clock pin track.
 
 Run after global placement. With the clock pins on a top layer (FABulous.ClockPinLayer)
-the clock spine runs as a straight line along the pin track; buffers placed further away
-need drops on lower layers, which add capacitance to the clock spine. Each matching
-instance keeps its x position (snapped to the site grid; shifted to the nearest free
-position if fixed cells or an already moved buffer are in the way) and moves to the row
-whose y range contains the clock pin centre (in supertiles with one clock port per row:
-the pin of the clock port net the buffer's input is on). The instances are set FIRM, so
-legalisation and placement optimisation keep them and legalise the other cells around
-them.
+the clock spine runs straight along the pin track; buffers further away need drops on
+lower layers that add capacitance to it. Each matching instance keeps its x (snapped to
+the site grid, shifted to the nearest free position past fixed or moved cells) and moves
+to the row containing the clock pin centre (supertiles with one clock port per row: the
+pin of the clock port net on the buffer's input). The instances are set FIRM, so
+legalisation places the other cells around them.
 
---at-sink-centroid: the x position comes from the centroid of the pins the instance
-drives (its flip-flops after global placement) instead of its own global placement x,
-which the strip pins at the tile edges can pull away (fb_fish19 FLUT: leaf0 at x 244,
-its flip-flops centred at x 165). Instances without driven pins (diodes) keep their x.
-Sinks are not moved.
+--at-sink-centroid: take x from the centroid of the driven pins instead of the global
+placement x, which the strip pins at the tile edges can pull away. Instances without
+driven pins (diodes) keep their x. Sinks are not moved.
 
 --row-offsets: spread the buffers over several rows (offsets from the strip row, used in
 turn in x order), so buffers that switch together do not share one pair of supply rails.
 Use even offsets: neighbouring rows share a rail. Diodes stay in the strip row.
 
---distinct-columns: no two instances moved under one strip share an x range, also in
-different rows: a buffer stacked under another in the same column needs its drop through
-the other one's pin column, and the detailed router left such drops open (NPU_SLICE with
-backend-inserted leaves, whose groups all have their sink centroid in one column).
+--distinct-columns: no two instances under one strip share an x range, also in different
+rows: a buffer stacked under another needs its drop through the other one's pin column,
+and the detailed router left such drops open.
 
---at-output-pin: each instance goes next to the tile pin that its output net drives
-instead (row of that pin's centre, against the pin's die edge). Used for the fishbone
-row drivers in the west IO supertiles (one buffer per row, each at its own UserCLKo
-pin).
+--at-output-pin / --at-input-pin: place each instance next to the tile pin on its output
+(or input) net, in the row of the pin centre, against the pin's die edge. Used for the
+fishbone row drivers (one buffer per row at its own clock pin).
 
---at-input-pin: the same, next to the tile pin on the instance's input net instead (row
-driver at its row UserCLK input pin: the pin net stays short, the buffer drives the wire
-across the tile).
+--row-search N: if the target row is full, try the N rows nearest to the target y.
 
---row-search N: if the target row has no free position, try the N rows nearest to
-the target y (N_term_IO_W: its pin row is full of port antenna diodes).
-
---power-clearance UM --min-layer LAYER: the x range of the instance's strip pin, widened
-by UM, stays the layer spacing away from the power and ground wires on the vertical
-routing layers from LAYER up to below the strip layer. The drop to the pin is fenced to
-that column and shorted to a power stripe in it (NPU_SLICE: leaf pin beside a Metal4
-VPWR stripe).
+--power-clearance UM --min-layer LAYER: keep the x range of the instance's strip pin,
+widened by UM, the layer spacing away from the power and ground wires on the vertical
+layers from LAYER up to below the strip layer, so the drop to the pin cannot short to a
+power stripe in that column.
 """
 
 import fnmatch
@@ -411,9 +399,8 @@ def main(
             "FIRM"
         )
         if pin_c:
-            # Antenna diodes on the buffer's nets were placed next to its old position;
-            # left there, the moved output net detours to them (fb_fish8: up to 268 um).
-            # Put them beside the buffer.
+            # the buffer's antenna diodes sit at its old position: the moved nets would
+            # detour to them
             for it in inst.getITerms():
                 net = it.getNet()
                 if net is None or net.getSigType() in ("POWER", "GROUND"):

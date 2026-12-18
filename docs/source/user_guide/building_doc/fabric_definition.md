@@ -221,15 +221,15 @@ It is planned to remove these limitations in future versions of FABulous.
 
     Direction in which `UserCLK` is chained through the fabric. Every tile has a `UserCLK` input and a buffered `UserCLKo` output; each tile takes its clock from the `UserCLKo` of its neighbour on the entry side (`S2N`: the tile below, `W2E`: the tile to the left, and so on) and tiles with no such neighbour take the fabric-level `UserCLK` directly. The GDS pin placement follows the same sides.
 
-  - `UserCLKPortPerChain`, `[TRUE|FALSE]` (default `FALSE`)
-
-    Give every chain head (a tile with no neighbour on the `UserCLKDirection` entry side) its own fabric input `Tile_X<x>Y<y>_UserCLK` instead of the shared `UserCLK` port, so the clock tree that feeds the chains is built outside the fabric (e.g. by CTS at the next level). The generated top wrapper ties all of them to its `CLK`.
-
     :::{warning}
     Changing the clock direction changes the clock tree topology in the fabric
     and therefore the clock skew and timing of the whole fabric.
     Only change it if you know what you are doing and verify functional correctness and timing after the change.
     :::
+
+  - `UserCLKPortPerChain`, `[TRUE|FALSE]` (default `FALSE`)
+
+    Give every chain head (a tile with no neighbour on the `UserCLKDirection` entry side) its own fabric input `Tile_X<x>Y<y>_UserCLK` instead of the shared `UserCLK` port, so the clock tree that feeds the chains is built outside the fabric (e.g. by CTS at the next level). The generated top wrapper ties all of them to its `CLK`.
 
   - `PreserveListOrder`, `[TRUE|FALSE]` (default `FALSE`)
 

@@ -735,8 +735,8 @@ class FABulous_API:
                     self.setWriterOutputFile(configmem_hdl)
                     self.genConfigMem(tile.name, configMem=configmem_csv)
 
-                # LibreLane's default tag, built here: the probe runs need it before
-                # Flow.start, which computes it inline (no helper to reuse)
+                # LibreLane's default tag: the probe runs need it before Flow.start,
+                # which builds it inline (no helper to reuse)
                 tag = run_tag or datetime.now().astimezone().strftime(
                     "RUN_%Y-%m-%d_%H-%M-%S"
                 )

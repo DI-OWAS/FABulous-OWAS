@@ -1,26 +1,15 @@
 """Placement-aware remapping of a tile's configuration bits to frame slots.
 
-Every configuration latch sits next to the logic its bit controls, so its position is
-fixed by the placement, but which (frame, bit) slot holds which configuration bit is
-free: FABulous generates the configuration memory and the bitstream specification from
-`<tile>_ConfigMem.csv`. Assigning the slots by position turns the frame data nets
-(`FrameData[b]`, one per bit row) and the frame enable nets (one per frame) from
-tile-wide nets into short, structured ones.
-
-The remap keeps every frame's used-bit mask and only permutes the configuration bit
-indices between slots. The cost is the rectilinear minimum spanning tree length of the
-frame data nets (latches plus the fixed `FrameData` pin) and of the frame enable nets
-(latches), minimised by a banded start and pairwise slot swaps.
-
-The latch positions come from a placed tile: `FABulous.ConfigMemLatches` dumps them from
-the ODB as JSON and `parse_latch_dump` checks the dump against the csv the netlist was
-built from. A remapped netlist places differently, so `remap_rounds` alternates
-placement and remap until the gain is small.
+The latch positions are fixed by the placement, but which (frame, bit) slot holds which
+configuration bit is free (`<tile>_ConfigMem.csv`). The remap keeps every frame's
+used-bit mask and permutes the bit indices between slots to shorten the frame data
+(`FrameData[b]` plus its pin) and frame enable nets, measured as rectilinear MST length.
+A remapped netlist places differently, so `remap_rounds` alternates placement and remap.
 
 Usage::
 
     python -m fabulous.fabric_generator.gen_fabric.configmem_remap \
-        --latches latches.json --csv FLUT51PSDM_ConfigMem.csv --out new.csv
+        --latches latches.json --csv LUT4AB_ConfigMem.csv --out new.csv
 """
 
 import argparse
@@ -99,7 +88,7 @@ def mst_length(points: list[Point]) -> float:
     float
         The MST length in the unit of the points.
     """
-    # hand-rolled: 5.7x faster than networkx on a 34-point frame (remap inner loop)
+    # hand-rolled: networkx is several times slower on frame-sized sets (inner loop)
     n = len(points)
     if n < 2:
         return 0.0

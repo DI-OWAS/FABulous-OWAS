@@ -1,23 +1,19 @@
 """OpenDB script: widen the fabric-level clock trunk with a strap on the same net.
 
-Fishbone clock: the eFPGA-level UserCLK net runs as one long wire (the trunk) beside the
-west IO column and taps every row driver. Its resistance sets most of the remaining skew
-between rows (fb_fish20: Metal4 0.6 um x 3757 um, 645 ohm; a what-if with R x0.075 gave
-all registers ~64 ps instead of ~189 ps). The router cannot draw a wide trunk with
-narrow taps to the tile pins (a non-default rule applies to the whole net), so after
-detailed routing this script adds one wide rectangle on the trunk layer over the longest
-straight run of the net, as a patch (RECT) on the net's own regular wiring (merged
-geometry).
+Fishbone clock: the fabric-level clock net runs as one long wire (the trunk) beside the
+row drivers and taps each of them; its resistance sets most of the skew between rows.
+The router cannot draw a wide trunk with narrow taps (a non-default rule applies to the
+whole net), so after detailed routing this script adds one wide rectangle over the
+longest straight run of the net on the trunk layer, as a patch (RECT) on the net's own
+regular wiring.
 
-The strap keeps the trunk's edge on the side of the tiles and grows towards the die
-edge, up to the requested width, staying clear of every other shape on the layer (other
-nets' wires and special wires, instance obstructions and pins) by the layer spacing plus
-a margin. It fails rather than shrink below half the requested width.
+The strap keeps the trunk's edge on the tile side and grows towards the die edge, up to
+the requested width, clear of every other shape on the layer by the layer spacing plus a
+margin. It fails rather than shrink below half the requested width.
 
-The router connects the clock pin's wire to the trunk with a single via, which then
-carries the whole fabric clock and delays every row except the pin's own (20 ohm in
-front of the trunk capacitance). Where a wire of the net on the layer below crosses
-under the strap, the script adds a row of the same via, one every --via-pitch um.
+The router joins the clock pin's wire to the trunk with a single via, whose resistance
+then delays every row but the pin's own. Where a wire of the net on the layer below
+crosses under the strap, a row of the same via is added, one every --via-pitch um.
 
 Run after detailed routing of the stitched fabric (macro-only, no std cells).
 """
@@ -294,10 +290,8 @@ def main(
         raise SystemExit(
             f"clock_trunk_strap: only {got:.2f} um free for the strap (asked {width})"
         )
-    # Regular wiring of the net, as a patch (DEF "NEW layer ( x y ) RECT ( ... )", like
-    # the router's own min-area patches): special wiring of a non-special net is not
-    # written to the DEF, so the stream-outs never saw it (fb_fish20t first try: strap
-    # missing in the GDS).
+    # a patch on the net's regular wiring (like the router's min-area patches): special
+    # wiring of a non-special net is not written to the DEF and misses the GDS
     tmp = odb.dbNet.create(block, "_fabulous_trunk_strap")
     enc = odb.dbWireEncoder()
     enc.begin(odb.dbWire.create(tmp))

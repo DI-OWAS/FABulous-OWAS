@@ -35,9 +35,8 @@ class WhileStep(Step):
 
     Steps: list[type[Step]]
 
-    # Steps that FABULOUS_LOOP_SUBSTITUTE_STEPS may put into the loop body. The body is
-    # built from this step's config, so their variables must be declared here or the
-    # values set for them are dropped and the steps run with their defaults.
+    # Steps FABULOUS_LOOP_SUBSTITUTE_STEPS may add: the body is built from this step's
+    # config, so undeclared variables of theirs would be dropped (steps run at defaults)
     OptionalSteps: list[type[Step]] = []
 
     max_iterations: int = 10

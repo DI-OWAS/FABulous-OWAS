@@ -8,7 +8,7 @@ None of these steps is part of the default tile flow. A tile enables them throug
       "-OpenROAD.GlobalRouting": FABulous.ClockNDR
       "+Odb.ApplyDEFTemplate": FABulous.ClockPinLayer
       "+FABulous.DiodesOnPorts": FABulous.FixPortDiodes
-      "+FABulous.DiodesOnPorts": FABulous.ClockNetDiode
+      "+FABulous.FixPortDiodes": FABulous.ClockNetDiode
       "+Odb.ManualGlobalPlacement": FABulous.ClockBufferRow
       "+FABulous.ClockBufferRow": FABulous.LoadCells
       "+OpenROAD.Floorplan": FABulous.CoreRows
@@ -28,8 +28,7 @@ from fabulous.fabric_generator.gds_generator.steps.timed_detailed_routing import
     FABulousDetailedRoutingTimed,
 )
 
-# options that make FABulous.DetailedRoutingTimed use drt_routing_layers.tcl, which
-# keeps the nets tagged FIXED (clock strips, via arrays) through all routing rounds
+# FABulous.ClockViaArray checks these: only drt_routing_layers.tcl keeps FIXED nets
 _DRT_WRAPPER_VARS = [
     v
     for v in FABulousDetailedRoutingTimed.config_vars
@@ -82,11 +81,10 @@ class FABulousCoreRows(OdbpyStep):
 
     `initialize_floorplan` snaps the core's lower-left corner to whole rows, so a tile
     whose height is not a whole number of rows cannot split the leftover between its top
-    and bottom edge (same rail at both edges, cells inside the outline). This step
-    recreates the rows from `FABULOUS_CORE_AREA` without snapping and updates the core
-    area and the design__core__bbox metric. Insert after OpenROAD.Floorplan. Stripe
-    offsets of the tile PDN are relative to the core, so adjust PDN_VOFFSET when the
-    core's x0 changes.
+    and bottom edge (same rail at both edges). This step recreates the rows from
+    `FABULOUS_CORE_AREA` without snapping and updates the core area and the
+    `design__core__bbox` metric. Insert after `OpenROAD.Floorplan`. PDN stripe offsets
+    are core-relative: adjust `PDN_VOFFSET` when the core's x0 changes.
     """
 
     id = "FABulous.CoreRows"
@@ -138,10 +136,8 @@ class FABulousClockNDR(OpenROADStep):
         Variable(
             "FABULOUS_CLOCK_NDR_SPINE_ONLY",
             bool,
-            "Apply the rule only to clock nets with a tile input pin (the spine from "
-            "the clock input to the buffers), not to the leaf nets inside the tile "
-            "nor to the short stub to the clock output pin. Shorthand for "
-            "FABULOUS_CLOCK_NDR_SCOPE: spine.",
+            "Shorthand for FABULOUS_CLOCK_NDR_SCOPE: spine (only the clock nets with "
+            "a tile input pin, from the clock input to the buffers).",
             default=False,
         ),
         Variable(
@@ -215,9 +211,8 @@ class FABulousClockPinLayer(OdbpyStep):
         Variable(
             "FABULOUS_CLOCK_PIN_ROW_PITCH",
             Decimal | None,
-            "Fabric row pitch in um (e.g. the FLUT height) for supertiles: every pin "
-            "is snapped in its own row with row 0's tracks, so each row gets the "
-            "same pin offset as a single-row tile and abutted pins line up.",
+            "Fabric row pitch in um, for supertiles: every pin is snapped in its own "
+            "row with row 0's tracks, so abutted pins line up with single-row tiles.",
             default=None,
         ),
         Variable(
@@ -225,8 +220,7 @@ class FABulousClockPinLayer(OdbpyStep):
             list[str] | None,
             "PIN=REF entries, applied after the moves: PIN keeps its layer and edge "
             "and goes to the track nearest REF's centre, clear of obstructions and "
-            "other pins (per-row UserCLK input pins at the height of their UserCLKo "
-            "strip pin).",
+            "other pins (e.g. a row clock input at the height of its strip pin).",
             default=None,
         ),
     ]
@@ -368,18 +362,17 @@ class FABulousClockBufferRow(OdbpyStep):
             bool,
             "Place each buffer next to the tile pin its output drives (row of that "
             "pin, against its edge) instead of under the first clock pin with x "
-            "kept. For the fishbone row drivers in the west IO supertiles: one "
-            "buffer per row, each at its own TopMetal1 UserCLKo pin, so the strip is "
-            "driven without a long lower-metal route.",
+            "kept. For fishbone row drivers: each buffer sits at its own strip pin, "
+            "so the strip is driven without a long lower-metal route.",
             default=False,
         ),
         Variable(
             "FABULOUS_CLOCK_BUFFER_AT_INPUT_PIN",
             bool,
             "Place each buffer next to the tile pin on its input net (row of that "
-            "pin, against its edge). For the fishbone row drivers: the buffer sits at "
-            "its row UserCLK input pin, so the pin net seen by the top-level clock "
-            "tree stays short. Excludes FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN.",
+            "pin, against its edge). For fishbone row drivers: the pin net seen by "
+            "the top-level clock tree stays short. Excludes "
+            "FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN.",
             default=False,
         ),
         Variable(
@@ -420,8 +413,8 @@ class FABulousClockBufferRow(OdbpyStep):
             int,
             "With FABULOUS_CLOCK_BUFFER_AT_OUTPUT_PIN or _AT_INPUT_PIN: free sites "
             "between the moved buffer and the antenna diodes moved beside it. They are "
-            "FIRM, so detailed placement cannot shift them apart for DPL_CELL_PADDING "
-            "(2 sites each side -> 4).",
+            "FIRM, so detailed placement cannot shift them apart: use at least twice "
+            "DPL_CELL_PADDING.",
             default=4,
         ),
     ]
@@ -466,10 +459,9 @@ _CLOCK_STRIP_KEEPOUT = Variable(
     "FABULOUS_CLOCK_STRIP_KEEPOUT",
     int,
     "Routing tracks of the strip layer kept free above and below each clock "
-    "strip, die wide, from FABulous.ClockFirstRouting to FABulous.ClockStripCheck. "
-    "With a track pitch of width plus spacing (sg13cmos5l TopMetal1 3.28) signals "
-    "otherwise run at minimum spacing along the strip and couple onto the clock. "
-    "0: no keep-out.",
+    "strip, die wide, from FABulous.ClockFirstRouting to FABulous.ClockStripCheck, "
+    "so signals do not run at minimum spacing along the strip and couple onto the "
+    "clock. 0: no keep-out.",
     default=0,
 )
 
@@ -481,10 +473,10 @@ class FABulousClockFirstRouting(OpenROADStep):
     Fishbone clock: a strip net (UserCLK = UserCLKo feed-through, both edge pins on one
     layer and track) is drawn as one straight wire on the pin layer from pin to pin;
     only its drops to the sinks are routed, each as a temporary two-pin net ending on
-    the strip track (a routed strip followed the leaf pins to the nearest track and
-    jogged). Other clock-port nets are routed as a whole. The normal routing then routes
-    the other nets around them; the strips stay FIXED. Insert before
-    OpenROAD.GlobalRouting.
+    the strip track (a routed strip follows the leaf pins off the track and jogs).
+    Other clock-port nets are routed as a whole. The normal routing then routes the
+    other nets around them; the strips stay FIXED. Insert before
+    `OpenROAD.GlobalRouting`.
     """
 
     id = "FABulous.ClockFirstRouting"
@@ -513,18 +505,17 @@ class FABulousClockFirstRouting(OpenROADStep):
             "FABULOUS_CLOCK_STRIP_FIXED",
             bool,
             "Mark the strip nets FIXED in the main detailed routing, so it cannot "
-            "rip them up in its repair iterations (it did next to a TopMetal1 "
-            "signal, fbt20_s NPU_ACCUM_S).",
+            "rip them up in its repair iterations.",
             default=True,
         ),
         _CLOCK_STRIP_KEEPOUT,
         Variable(
             "FABULOUS_CLOCK_FIRST_PORTS",
             list[str] | None,
-            "Ports whose nets this step routes; default: CLOCK_PORT. The west IO "
-            "supertiles with the row driver at the input pin list their UserCLKo "
-            "ports: the driver output net then runs on the clock max layer between "
-            "the fenced buffer and pin columns.",
+            "Ports whose nets this step routes; default: CLOCK_PORT. A tile with "
+            "its row driver at the input pin lists its clock output ports, so the "
+            "driver output net runs on the clock max layer between the fenced "
+            "buffer and pin columns.",
             default=None,
         ),
     ]
@@ -545,13 +536,12 @@ class FABulousClockFirstRouting(OpenROADStep):
 class FABulousClockViaArray(OdbpyStep):
     """Replace the vias of routed clock nets with via arrays and widen their wires.
 
-    Fishbone clock: one via stack from the row driver's output pin to the TopMetal1
-    strip carries the whole row's clock current. Each via of the nets becomes a block
-    via of the PDK's via generation rule for its cut layer, and the nets are made FIXED
-    for the detailed routing. Insert after `FABulous.ClockFirstRouting`, which routes
-    these nets. The detailed routing must use drt_routing_layers.tcl
-    (FABULOUS_DRT_REPAIR_ROUTING_LAYERS or FABULOUS_DRT_TOP_LAYER), otherwise it
-    reroutes the nets with single cuts.
+    Fishbone clock: one via stack from the row driver's output pin to the strip carries
+    the whole row's clock current. Each via of the nets becomes a block via of the PDK's
+    via generation rule for its cut layer, and the nets are made FIXED for the detailed
+    routing. Insert after `FABulous.ClockFirstRouting`, which routes these nets. The
+    detailed routing must use drt_routing_layers.tcl (FABULOUS_DRT_REPAIR_ROUTING_LAYERS
+    or FABULOUS_DRT_TOP_LAYER), otherwise it reroutes the nets with single cuts.
     """
 
     id = "FABulous.ClockViaArray"
@@ -643,8 +633,8 @@ class FABulousClockStripCheck(OpenROADStep):
             "FABULOUS_CLOCK_STRIP_MAX_GAP",
             Decimal,
             "Longest allowed gap (um) of the strip on its layer; shorter gaps only "
-            "warn. Default 0: even a 3.4 um dip through one leaf's pin access (two "
-            "via stacks) cost 57.6 ohm (fb_fish20 NPU_CTRL_CFG).",
+            "warn. Default 0: even a short dip to a lower layer puts two via stacks "
+            "in series with the strip.",
             default=Decimal(0),
         ),
         _CLOCK_STRIP_KEEPOUT,
@@ -665,10 +655,10 @@ class FABulousClockStripCheck(OpenROADStep):
 class FABulousClockPassThrough(OdbpyStep):
     """Remove the clock pass buffer so UserCLK and UserCLKo are one feed-through net.
 
-    Fishbone clock: one driver per row (west IO tile) feeds a TopMetal1 strip that runs
-    unbuffered through the row; the leaf buffers of each tile tap it. Physical only (the
-    RTL clk_buf stays; its simulation model is a wire). Insert after
-    FABulous.ClockPinLayer, before placement.
+    Fishbone clock: one driver per row feeds a strip that runs unbuffered through the
+    row; the leaf buffers of each tile tap it. Physical only (the RTL clk_buf stays; its
+    simulation model is a wire). Insert after `FABulous.ClockPinLayer`, before
+    placement.
     """
 
     id = "FABulous.ClockPassThrough"
@@ -702,7 +692,7 @@ class FABulousClockPassThrough(OdbpyStep):
         return _script("clock_pass_through.py")
 
     def get_command(self) -> list[str]:
-        """Pass the instance patterns to the script."""
+        """Pass the pass-buffer selection and the replacement cell to the script."""
         args = []
         outputs = self.config["FABULOUS_CLOCK_PASS_OUTPUTS"]
         if outputs is not None:
@@ -755,12 +745,11 @@ class FABulousFixPortDiodes(OdbpyStep):
 class FABulousPortDiodesAtPins(OdbpyStep):
     """Give every output port net exactly one diode, placed and fixed at the pin.
 
-    Replacement for `FABulous.DiodesOnPorts` (LibreLane puts one diode per
-    instance pin of a port net). When tiles are abutted, the neighbour's metal can
-    only join a net through the pin, so one diode at the pin of every tile output
-    protects every boundary net, independent of the number of stitched tiles; the
-    gates inside the tile are covered by the tile's own antenna repair.
-    The clock ports (CLOCK_PORT) get none.
+    Replacement for `FABulous.DiodesOnPorts`, which puts one diode per instance pin of
+    a port net. In abutted tiles the neighbour's metal can only join a net through the
+    pin, so one diode at the pin protects the boundary net however many tiles are
+    stitched; the tile's own antenna repair covers the gates inside. The clock ports
+    (CLOCK_PORT) get none.
     """
 
     id = "FABulous.PortDiodesAtPins"
@@ -801,12 +790,11 @@ class FABulousPortDiodesAtPins(OdbpyStep):
 class FABulousLoadCells(OdbpyStep):
     """Add load cells after global placement.
 
-    A load cell has its input on a net and its output unconnected, on a net of its own.
-
-    For input capacitance at a node: a strobe wire against crosstalk (one cell at each
-    latch), or a clock row driver whose strip is shorter than the others (cells at the
-    driver). The cells are DONT_TOUCH. Insert after Odb.ManualGlobalPlacement (or after
-    the step that follows it), before detailed placement.
+    A load cell has its input on a net and its output on a net of its own, unconnected.
+    It adds input capacitance at a node, e.g. on a strobe wire against crosstalk (one
+    cell at each latch) or at a clock row driver whose strip is shorter than the others.
+    The cells are DONT_TOUCH. Insert after `Odb.ManualGlobalPlacement` (or a step that
+    follows it), before detailed placement.
     """
 
     id = "FABulous.LoadCells"

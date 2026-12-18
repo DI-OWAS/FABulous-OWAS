@@ -133,10 +133,10 @@ def get_supply_nets(config: Config) -> tuple[list[str], list[str]]:
 def parse_lef_min_spacing(lef: Path) -> dict[str, Decimal]:
     """Return the minimum spacing of every routing layer in a (tech) LEF file.
 
-    The minimum spacing of a layer is the smallest plain ``SPACING`` value or the first
-    value of the first ``WIDTH`` row of a ``SPACINGTABLE PARALLELRUNLENGTH`` (the
-    spacing of minimum-width wires with no parallel run). Qualified rules (``RANGE``,
-    ``ENDOFLINE``, ...) and ``LEF58`` properties are not considered.
+    The minimum spacing of a layer is the smallest plain `SPACING` value or the first
+    value of the first `WIDTH` row of a `SPACINGTABLE PARALLELRUNLENGTH` (the
+    spacing of minimum-width wires with no parallel run). Qualified rules (`RANGE`,
+    `ENDOFLINE`, ...) and `LEF58` properties are not considered.
 
     Parameters
     ----------
@@ -176,7 +176,7 @@ def parse_lef_min_spacing(lef: Path) -> dict[str, Decimal]:
 def get_layer_min_spacing(config: Config) -> dict[str, Decimal]:
     """Return the minimum spacing per routing layer from the tech LEF.
 
-    The tech LEF is the ``TECH_LEFS`` entry matching ``DEFAULT_CORNER``, as LibreLane
+    The tech LEF is the `TECH_LEFS` entry matching `DEFAULT_CORNER`, as LibreLane
     selects it for its steps.
 
     Parameters
@@ -211,8 +211,8 @@ def get_edge_obstruction_offsets(
     Tiles abut, so a wire near a tile edge only has to keep half the layer's minimum
     spacing to the edge: the neighbour tile keeps the other half. The obstruction
     along each edge therefore starts half the minimum spacing (from the tech LEF)
-    outside the die. ``FABULOUS_EDGE_OBS_OFFSET`` overrides this per layer on all
-    edges, ``FABULOUS_SIDE_EDGE_OBS_OFFSET`` on the west and east edges only.
+    outside the die. `FABULOUS_EDGE_OBS_OFFSET` overrides this per layer on all
+    edges, `FABULOUS_SIDE_EDGE_OBS_OFFSET` on the west and east edges only.
 
     Parameters
     ----------
@@ -289,8 +289,7 @@ def get_routing_obstructions(
         provided_layers.add(met)
 
     zero = Decimal(0)
-    # thin obstructions just outside all edges, half the min spacing away: tiles abut,
-    # so a wire keeps half the spacing to its edge and the neighbour the other half
+    # thin obstructions just outside all edges (see get_edge_obstruction_offsets)
     edge_offset, side_offset = get_edge_obstruction_offsets(config, list(layers))
     for layer_name, layer_data in layers.items():
         x_pitch = layer_data["X"][1]
@@ -314,8 +313,8 @@ def get_routing_obstructions(
     # and may break the flow for other PDKs. Revisit before integrating upstream.
     if "TopMetal1" not in provided_layers and "TopMetal1" in layers:
         obstruction_width = 2 * config["PDN_HWIDTH"] + config["PDN_HSPACING"]
-        # the parent's TopMetal1 rows drift against these bands (OWAS top: pitch 46.03
-        # on the manufacturing grid vs 46.032 here, 0.17 um at the top of the eFPGA)
+        # the parent's TopMetal1 rows (pitch on the manufacturing grid) drift against
+        # these bands
         margin = Decimal(config.get("FABULOUS_TM1_BAND_MARGIN") or 0)
         stripe_start = config["PDN_HOFFSET"]
         while stripe_start < height:

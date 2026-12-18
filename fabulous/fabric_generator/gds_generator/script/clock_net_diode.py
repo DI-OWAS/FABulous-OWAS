@@ -1,11 +1,10 @@
 """OpenDB script: give every clock port net exactly one (unplaced) antenna diode.
 
-Inside a tile the clock input net has no driver: its only diffusion is the previous
-tile's pass buffer, which the tile-level antenna check cannot see. A spine on a thick
-top metal then exceeds the no-diode ratio and the antenna repair inserts several diodes
-and re-routes the clock. One diode, placed by global placement next to the clock
-buffers, keeps the tile-level check clean with the least clock capacitance.
-Run after the port diode step, which removes diodes from the clock port nets.
+Inside a tile the clock input net has no driver (its diffusion is the previous tile's
+pass buffer), so the tile-level antenna repair would add several diodes and reroute the
+clock. One diode, left for global placement, keeps the check clean at the least clock
+capacitance. Run after the port diode step, which removes diodes from the clock port
+nets.
 """
 
 import click

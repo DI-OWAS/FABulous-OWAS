@@ -43,8 +43,8 @@ while { [llength $todo] > 0 } {
     }
 }
 
-# Spacing on all routing layers, or only on FABULOUS_CLOCK_NDR_LAYERS (e.g. Metal3 Metal4 for the
-# leaf nets: 2x spacing on Metal2 blocks pin access where the leaves cross dense logic, 11-10).
+# Spacing on all routing layers, or only on FABULOUS_CLOCK_NDR_LAYERS (wide spacing on the lowest
+# layers can block pin access where clock nets cross dense logic)
 set mult "*$::env(FABULOUS_CLOCK_NDR_SPACING)"
 if { $::env(FABULOUS_CLOCK_NDR_LAYERS) != "" } {
     set spacing {}
@@ -64,10 +64,9 @@ proc has_input_pin { net } {
     }
     return 0
 }
-# Scope: all = every clock net; spine = only nets with a tile input pin (the net from the clock
-# input pin to the buffers; the output stub to the clock output pin is too short to matter and
-# the wider spacing at its pin collides with the edge obstructions); leaf = only nets without any
-# tile pin (buffer outputs to the flip-flops; the fishbone strip is routed first without a rule).
+# Scope: all = every clock net; spine = nets with a tile input pin (the short output stub is
+# skipped: wider spacing at its pin collides with the edge obstructions); leaf = nets without any
+# tile pin (buffer outputs to the flip-flops).
 set scope $::env(FABULOUS_CLOCK_NDR_SCOPE)
 foreach name [dict keys $clock_nets] {
     set net [dict get $clock_nets $name]
