@@ -47,9 +47,7 @@ if { [info exists ::env(FABULOUS_CLOCK_STRIP_FENCE)] && $::env(FABULOUS_CLOCK_ST
 }
 set cf_min [expr {[info exists ::env(RT_CLOCK_MIN_LAYER)] ? $::env(RT_CLOCK_MIN_LAYER) : $::env(RT_MIN_LAYER)}]
 set iters [expr {[info exists ::env(GRT_OVERFLOW_ITERS)] ? $::env(GRT_OVERFLOW_ITERS) : 50}]
-# The drop nets are created here, outside the STA clock network: global routing gives them the
-# signal range, not the clock range. Without a floor a drop may run long on Metal2 and, FIXED
-# in the main routing, block the pin access of the cells under it.
+# the drop nets are outside the STA clock network, so they get the signal range unless floored
 set drop_min [expr {[info exists ::env(FABULOUS_CLOCK_FIRST_DROP_MIN_LAYER)] ? $::env(FABULOUS_CLOCK_FIRST_DROP_MIN_LAYER) : ""}]
 
 # Route NETS (names) alone: global routing, then detailed routing up to the clock max layer
