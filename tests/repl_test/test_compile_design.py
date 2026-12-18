@@ -1,11 +1,14 @@
 """Tests for the FABulous REPL compile_design command."""
 
+import pickle
 from pathlib import Path
 
 import pytest
 from pytest_mock import MockerFixture
 
+from fabulous.fabric_cad.gen_bitstream_spec import CONFIGMEM_HASH_KEY, SPEC_NAME
 from fabulous.fabulous_repl.cmd_user_design import UserDesignCommandSet
+from fabulous.fabulous_repl.command_set_base import META_DATA_DIR
 from fabulous.fabulous_repl.fabulous_repl import FABulousREPL
 from tests.conftest import run_cmd
 
@@ -308,3 +311,33 @@ def test_compile_design_nonexistent_file(
     run_cmd(compile_cli, f"compile_design {bogus}")
 
     mock_run_task.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("cli_flags", "checked"),
+    [
+        ("", True),
+        ("--bitgen-only", True),
+        ("--synth-only", False),
+        ("--pnr-only", False),
+    ],
+    ids=["full", "bitgen-only", "synth-only", "pnr-only"],
+)
+def test_compile_design_checks_the_spec_csv_hashes(
+    compile_cli: FABulousREPL,
+    mocker: MockerFixture,
+    cli_flags: str,
+    checked: bool,
+) -> None:
+    """A csv changed after the spec stops the bitstream before bit_gen runs."""
+    meta = compile_cli.projectDir / META_DATA_DIR
+    meta.mkdir(exist_ok=True)
+    spec = {CONFIGMEM_HASH_KEY: {"user_design/my_design.v": "0" * 64}}
+    (meta / f"{SPEC_NAME}.bin").write_bytes(pickle.dumps(spec))
+    design_file = compile_cli.projectDir / "user_design" / "my_design.v"
+    mock_run_task = mocker.patch("fabulous.fabulous_repl.cmd_user_design.run_task")
+
+    run_cmd(compile_cli, f"compile_design {design_file} {cli_flags}")
+
+    assert mock_run_task.called is not checked
+    assert (compile_cli.exit_code != 0) is checked

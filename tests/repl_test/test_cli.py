@@ -5,6 +5,7 @@ generation, bitstream creation, simulation execution, and GUI commands.
 """
 
 import os
+import pickle
 import tkinter as tk
 from decimal import Decimal
 from pathlib import Path
@@ -871,6 +872,18 @@ class TestGenMacroResume:
         assert api_mock.call_args.kwargs["tile_base_config_path"] == (
             cli.projectDir / "Tile" / "include" / "gds_config.yaml"
         )
+
+    def test_stitch_regenerates_the_bitstream_spec(
+        self, cli: FABulousREPL, mocker: MockerFixture
+    ) -> None:
+        self._patch(cli, mocker, "fabric_stitching")
+        spec_bin = cli.projectDir / ".FABulous" / "bitStreamSpec.bin"
+        spec_bin.unlink(missing_ok=True)
+
+        run_cmd(cli, "gen_macro stitch")
+
+        assert cli.exit_code == 0
+        assert "ConfigMemSha256" in pickle.loads(spec_bin.read_bytes())
 
     def test_tile_configmem_remap_reads_the_tile_build_config(
         self, cli: FABulousREPL, mocker: MockerFixture

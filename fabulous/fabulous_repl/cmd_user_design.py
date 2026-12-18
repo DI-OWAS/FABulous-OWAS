@@ -11,6 +11,7 @@ their legacy arguments into a `compile_design` invocation, so they only make
 sense next to the command they forward to.
 """
 
+import pickle
 import subprocess as sp
 from pathlib import Path
 from typing import Annotated, Literal
@@ -20,7 +21,12 @@ from cmd2.annotated import Argument, Option
 from loguru import logger
 
 from fabulous.custom_exception import CommandError, InvalidFileType
-from fabulous.fabulous_repl.command_set_base import CMD_USER_DESIGN_FLOW, ReplCommandSet
+from fabulous.fabric_cad.gen_bitstream_spec import SPEC_NAME, check_configmem_hashes
+from fabulous.fabulous_repl.command_set_base import (
+    CMD_USER_DESIGN_FLOW,
+    META_DATA_DIR,
+    ReplCommandSet,
+)
 from fabulous.fabulous_repl.helper import make_hex, run_task
 from fabulous.fabulous_settings import get_context
 
@@ -549,6 +555,13 @@ class UserDesignCommandSet(ReplCommandSet):
             "NEXTPNR_EXTRA_ARGS": nextpnr_extra_args,
             "NEXTPNR_VERBOSE": "--verbose" if (repl.verbose or repl.debug) else "",
         }
+
+        if not (synth_only or pnr_only):
+            spec_bin = repl.projectDir / META_DATA_DIR / f"{SPEC_NAME}.bin"
+            if spec_bin.is_file():
+                check_configmem_hashes(
+                    pickle.loads(spec_bin.read_bytes()), repl.projectDir
+                )
 
         if synth_only:
             run_task("run-yosys", task_dir, task_vars)

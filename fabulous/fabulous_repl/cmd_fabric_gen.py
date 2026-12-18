@@ -3,8 +3,6 @@
 Generate config memory, switch matrices, tiles, IO, and the fabric.
 """
 
-import csv
-import pickle
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +11,7 @@ from cmd2.annotated import Argument, Option
 from loguru import logger
 
 from fabulous.custom_exception import CommandError
+from fabulous.fabric_cad.gen_bitstream_spec import write_bitstream_spec
 from fabulous.fabric_cad.gen_npnr_model import PLACEMENT_ESTIMATE_TEXT
 from fabulous.fabric_definition.supertile import SuperTile
 from fabulous.fabric_generator.gen_fabric.fabric_automation import (
@@ -268,23 +267,9 @@ class FabricGenCommandSet(ReplCommandSet):
         """
         repl = self._cmd
         logger.info("Generating bitstream specification")
-        spec_object = repl.fabulousAPI.genBitStreamSpec()
-
-        logger.info(f"output file: {repl.projectDir}/{META_DATA_DIR}/bitStreamSpec.bin")
-        with Path(f"{repl.projectDir}/{META_DATA_DIR}/bitStreamSpec.bin").open(
-            "wb"
-        ) as out_file:
-            pickle.dump(spec_object, out_file)
-
-        logger.info(f"output file: {repl.projectDir}/{META_DATA_DIR}/bitStreamSpec.csv")
-        with Path(f"{repl.projectDir}/{META_DATA_DIR}/bitStreamSpec.csv").open(
-            "w", encoding="utf-8", newline="\n"
-        ) as f:
-            w = csv.writer(f)
-            for key1 in spec_object["TileSpecs"]:
-                w.writerow([key1])
-                for key2, val in spec_object["TileSpecs"][key1].items():
-                    w.writerow([key2, val])
+        write_bitstream_spec(
+            repl.fabulousAPI.genBitStreamSpec(), Path(repl.projectDir) / META_DATA_DIR
+        )
         logger.info("Bitstream specification generation complete")
 
     def do_gen_top_wrapper(self, *_ignored: str) -> None:
