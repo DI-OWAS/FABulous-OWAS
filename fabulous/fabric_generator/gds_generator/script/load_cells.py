@@ -1,21 +1,18 @@
 """OpenDB script: add load cells after global placement.
 
-A load cell has its input on a net and its output on a net of its own.
+A load cell adds input capacitance at a node (e.g. a strobe wire against crosstalk, or a
+clock row driver whose strip is shorter than the others). Each spec is
+NET|SINKS|MASTER|COUNT:
 
-Each spec is NET|SINKS|MASTER|COUNT:
-  NET     net name in the tile (a port net keeps the port's name)
-  SINKS with COUNT "sink": glob "instance/pin" of the sinks that get one load cell each,
-  placed
-          at the sink; otherwise ignored
-  MASTER  load cell master (one signal input, one output)
-  COUNT "sink", or a number of cells placed at the net's driver (instance, else the
-  port)
-The cells are PLACED at those points (detailed placement legalises them) and set
-DONT_TOUCH, so the resizer neither removes nor resizes them; their supply pins are
-connected here (global_connect skips DONT_TOUCH instances). Every output gets its own
-one-pin net: an instance with no connected output counts as a critical disconnected pin
-in LibreLane's checks. Use: input capacitance at a node, for example a strobe wire
-against crosstalk or a clock row driver whose strip is shorter than the others.
+- NET: net name in the tile (a port net keeps the port's name).
+- SINKS: with COUNT `sink`, glob `instance/pin` of the sinks that get one cell each,
+  placed at the sink; ignored otherwise.
+- MASTER: load cell master (one signal input, one output).
+- COUNT: `sink`, or a number of cells placed at the net's driver (instance, else port).
+
+The cells are PLACED (detailed placement legalises them) and DONT_TOUCH, so the resizer
+keeps them. Every output gets its own one-pin net: an unconnected output counts as a
+critical disconnected pin in LibreLane's checks.
 """
 
 import fnmatch

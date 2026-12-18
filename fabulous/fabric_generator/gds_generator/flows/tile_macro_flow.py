@@ -50,11 +50,11 @@ configs = Classic.config_vars + [
         "FABULOUS_CONFIGMEM_REMAP",
         bool,
         "Choose the tile's frame-bit order (`<tile>_ConfigMem.csv`) from its placement "
-        "before the full flow: from FABulous's default order, alternate a run up to "
-        "global placement and a remap of the configuration bits to the frame slots, "
-        "then harden the measured order with the shortest frame wiring. The csv "
-        "becomes a build output, recorded in `final_views/configmem/`. Only with "
-        "FABULOUS_OPT_MODE no_opt and tiles with one ConfigMem.",
+        "before the full flow: starting from FABulous's default order, alternate a "
+        "run up to global placement and a remap of the configuration bits to the "
+        "frame slots, then harden the order with the shortest measured frame wiring. "
+        "The csv becomes a build output, recorded in `final_views/configmem/`. "
+        "Only with FABULOUS_OPT_MODE no_opt and tiles with one ConfigMem.",
         default=False,
     ),
     Variable(

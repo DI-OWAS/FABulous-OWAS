@@ -1,6 +1,5 @@
-# Strip check after the final routing (fishbone clock): every clock-port net whose two outermost
-# pins share a layer and a centre y must run on that layer from pin to pin. The clock-first
-# check alone missed a strip that the main detailed routing broke later (fbt20_s NPU_ACCUM_S).
+# Strip check after the final routing (fishbone clock): every clock strip net must still run on
+# its pin layer from pin to pin; the main detailed routing can break a strip after clock-first.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 source [file join [file dirname [info script]] clock_strip.tcl]
 read_current_odb
@@ -12,8 +11,7 @@ foreach port $::env(FABULOUS_CLOCK_PORTS) {
     if { $bterm == "NULL" } { continue }
     set net [$bterm getNet]
     if { $net == "NULL" } { continue }
-    # a gap inside one leaf drop column (two TopVia stacks and a few um of the layer below, a few
-    # ohm) is harmless; a gap between leaves (fb_fish19: 17 um and more, 64-118 ohm) is not
+    # a gap inside one drop column (via stacks, a few ohm) is harmless, a gap between leaves is not;
     # -2: wiring on the strip layer off the strip line (a jog or a stub), never allowed
     set r [clock_strip_check $block $net]
     if { $r == -2.0 || $r > $::env(FABULOUS_CLOCK_STRIP_MAX_GAP) } { lappend bad [$net getName] }

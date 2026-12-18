@@ -1,18 +1,13 @@
 # Fishbone clock strip helpers (sourced by clock_first_route.tcl and clock_strip_final_check.tcl).
 #
 # The strip is drawn, not routed: one straight wire on the layer of the west clock pin, at its
-# centre y, from that pin to the east pin on the same line, or to the last drop where the strip
-# ends inside the tile (NPU_SLICE: pass buffer and leaves; term tiles: UserCLKo on a lower layer
-# at the east edge, routed as a drop). A routed strip followed the leaf pins: the clock-first router ran it on the pin-layer
-# track nearest to the leaf buffer pins between the first and the last leaf (fb_fish25bw249: rows
-# moved by 2.1 um, the strip jogged from 172.64 to 174.92), and where two leaves sat close
-# together it dipped to Metal3 under both (fb_fish19: 64-118 ohm per tile instead of ~3).
-# Only the drops are routed, each sink as its own temporary two-pin net (sink pin + a pin-layer
-# box on the strip track above it) while the pin layer is blocked outside the strip channel, so
-# each drop is a via stack that lands on the strip track. A net that already has a wire cannot be
-# completed by the router (global routing skips it, detailed routing leaves its pins open), hence
-# the temporary nets. clock_strip_fence keeps the drops in narrow columns; clock_strip_check
-# fails on any pin-layer wiring off the strip line and on gaps in the pin-to-pin span.
+# centre y, to the east pin on the same line, or to the last drop where the strip ends inside the
+# tile (an east pin on another layer is then routed as a drop). A routed strip follows the leaf
+# pins, jogs between tracks and dips to a lower layer under close leaves, which multiplies its
+# resistance. Only the drops are routed, each sink as its own temporary two-pin net (sink pin +
+# a pin-layer box on the strip track) with the pin layer blocked outside the strip channel, so
+# each drop is a via stack onto the strip track. Temporary nets because the router cannot complete
+# a net that already has a wire (global routing skips it, detailed routing leaves its pins open).
 
 # Pin boxes of a net: list of {layer xmin ymin xmax ymax bterm}
 proc clock_strip_pins {net} {
@@ -100,8 +95,7 @@ proc clock_strip_draw {block net {x1 ""}} {
     # The strip is the FIRST path of the wire and FIXED: the detailed router takes the type of the
     # first path for the whole net (io.cpp: decoder.getWireType() == FIXED -> frNet::setFixed),
     # never rips a fixed net up and never writes it back; the net-level wire type is not read.
-    # With a ROUTED first path the router rerouted the whole net in its repair iterations
-    # (fb_fish26bw249: strip broken, 40 um of TopMetal1 replaced by 68 um of Metal3).
+    # With a ROUTED first path the router reroutes the whole net in its repair iterations.
     set tmp [odb::dbNet_create $block "_fabulous_strip_draw"]
     set enc [odb::dbWireEncoder]
     $enc begin [odb::dbWire_create $tmp]
@@ -286,9 +280,8 @@ proc clock_strip_rect {net {x1 ""}} {
 
 # Count the violations in the detailed router report DRC that are not inside one of the strip
 # rectangles RECTS (clock_strip_rect) on its layer. Inside a strip rectangle the drawn strip
-# covers the shape later: e.g. a TopVia pad that sticks out of its drop box by less than the
-# minimum width is a sliver only until the strip is drawn over box and pad
-# (fbz248rdT NPU_ACCUM_S: via 0.08 um off the box centre, 0.01 um sliver).
+# covers the shape later: e.g. a via pad that sticks out of its drop box by less than the
+# minimum width is a sliver only until the strip is drawn over box and pad.
 # Returns {uncovered covered}.
 proc clock_strip_drc_uncovered {drc block rects} {
     set dbu [$block getDbUnitsPerMicron]

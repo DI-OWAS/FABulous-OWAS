@@ -1,22 +1,20 @@
 """OpenDB script: turn the clock pass buffer into a feed-through wire.
 
-For the "fishbone" fabric clock: one driver per row (in the west IO tile) feeds a
-TopMetal1 strip that runs unbuffered through all tiles of the row. In every other tile
-the clock pass buffer (clk_buf -> clk_pass_buf, UserCLK -> UserCLKo) is removed and all
-connections of its output net (the UserCLKo port and anything else on it) move to its
-input net, so UserCLK and UserCLKo become one net. The leaf buffers stay on that net and
-tap the strip. Physical only: the RTL keeps clk_buf, whose simulation model is a wire.
+For the "fishbone" fabric clock, one driver per row feeds a strip that runs unbuffered
+through all tiles of the row. In the other tiles the clock pass buffer (UserCLK ->
+UserCLKo) is removed and every connection of its output net moves to its input net, so
+UserCLK and UserCLKo become one net that the leaf buffers tap. Physical only: the RTL
+keeps clk_buf, whose simulation model is a wire.
 
---replace-with CELL: keep the pass buffer but swap it for this (small) cell. For tiles
-whose UserCLKo pin drives nothing and sits far from the strip (NPU_SLICE: 170 um): a
-feed-through would hang that wire on the strip.
+--replace-with CELL: swap the pass buffer for this (small) cell instead, for tiles whose
+UserCLKo pin drives nothing and sits far from the strip: a feed-through would hang that
+wire on the strip.
 
---outputs GLOB: find the pass buffers by connectivity instead of by name: from each
-output port matching GLOB back through its chain of one-input/one-output cells up to the
-net of an input port (supertiles chain one buffer per subtile). For netlists without PDK
-clock cells in the RTL, where synthesis buffers the clk_buf feed-through with anonymous
-cells. A swapped cell is named <output port>.clk_pass_buf, so the name patterns of later
-steps (ClockBufferRow, ClockLeafInsert keep list, RSZ_DONT_TOUCH_RX) keep matching.
+--outputs GLOB: find the pass buffers by connectivity, from each matching output port
+back through one-input/one-output cells to an input port net (supertiles chain one per
+subtile). Needed when synthesis buffers the clk_buf feed-through with anonymous cells. A
+swapped cell is named <output port>.clk_pass_buf, so the name patterns of later steps
+(ClockBufferRow, ClockLeafInsert keep list, RSZ_DONT_TOUCH_RX) still match.
 
 Run after the clock pins are on their layer (FABulous.ClockPinLayer), before placement.
 """

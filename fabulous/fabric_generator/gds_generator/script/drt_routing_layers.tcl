@@ -1,20 +1,14 @@
-# LibreLane's drt.tcl with the routing layer ranges applied to the post-DRT antenna repair.
+# LibreLane's drt.tcl, unchanged, with repair_antennas and detailed_route wrapped.
 #
-# drt.tcl runs repair_antennas (diode insertion plus incremental global routing of the
-# touched nets) in a session that never calls set_routing_layers, so the re-routed nets
-# ignore RT_MIN/MAX_LAYER and RT_CLOCK_MIN/MAX_LAYER (a clock spine on TopMetal1 came back
-# on Metal3). Set the ranges right before every repair, then run the unchanged drt.tcl.
+# repair_antennas: drt.tcl never calls set_routing_layers, so the nets it re-routes ignore
+# RT_MIN/MAX_LAYER and RT_CLOCK_MIN/MAX_LAYER; set the ranges before every repair. The repair
+# rewrites the wires of the routed nets from the router's result: a FIXED net (the clock strip of
+# FABulous.ClockFirstRouting) fails there (ANT-0016), a ROUTED one loses its wire. So each FIXED
+# wire is saved on a temporary net, the net is ROUTED for the call, then the wire is restored and
+# the net FIXED again; if the repair connected a diode to it, it stays ROUTED for the next round.
 #
-# FABULOUS_DRT_TOP_LAYER: detailed routing up to that layer, for tiles whose signals stop at
-# RT_MAX_LAYER (global routing) while the clock strip uses a higher layer.
-#
-# FIXED nets (the fishbone clock strip, FABulous.ClockFirstRouting): detailed routing leaves them
-# alone, but after a detailed routing repair_antennas rewrites the wires of the routed nets from the
-# router's own result: a FIXED net fails there (ANT-0016 "Cannot create wire"), a ROUTED one loses
-# its wire and the next round reroutes it (fbt20_s NPU_ACCUM_S: strip off TopMetal1). So each
-# FIXED wire is saved on a temporary net (dbWire::append), the net is ROUTED for the repair call,
-# then its wire is restored and it is FIXED again. If the repair connected a diode to the net, the
-# restored wire is kept but the net stays ROUTED so the next round can connect the diode.
+# detailed_route: FABULOUS_DRT_TOP_LAYER raises the signal maximum (tiles whose clock strip is
+# above RT_MAX_LAYER), and tagged clock strips are made FIXED.
 rename repair_antennas fabulous_drt_repair_antennas
 proc repair_antennas {args} {
     source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
@@ -44,10 +38,8 @@ proc repair_antennas {args} {
     return $result
 }
 # Installed unconditionally and decided per call: the step variables only exist after drt.tcl
-# sources io.tcl (which sources _TCL_ENV_IN), so a check here at load time sees none of them.
-# detailed_route -top_routing_layer is rejected (DRT-0510): DRT takes the layer range from
-# set_routing_layers (guides outside it: DRT-0155). Raise only the signal maximum, right before
-# routing; the global routing guides (signals up to RT_MAX_LAYER) are already fixed.
+# sources io.tcl, so a check at load time sees none of them. -top_routing_layer is rejected
+# (DRT-0510): DRT takes its range from set_routing_layers (guides outside it: DRT-0155).
 rename detailed_route fabulous_detailed_route
 proc detailed_route {args} {
     if { [info exists ::env(FABULOUS_DRT_TOP_LAYER)] && $::env(FABULOUS_DRT_TOP_LAYER) != "" } {

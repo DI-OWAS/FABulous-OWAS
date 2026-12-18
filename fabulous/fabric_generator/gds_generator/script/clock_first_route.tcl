@@ -1,9 +1,8 @@
-# Clock-first routing (fishbone clock): the clock-port nets alone, before the normal global and
-# detailed routing of all nets. A strip net (UserCLK = UserCLKo feed-through, both edge pins on one
-# layer and track) is drawn as one straight wire on that layer; only its drops to the sinks (leaf
-# buffers, clock diode) are routed (clock_strip.tcl). Other clock-port nets are routed as a whole.
-# The following GlobalRouting/DetailedRouting steps route the other nets around them (global
-# routing skips nets that have a wire; the detailed routing keeps the strips FIXED).
+# Clock-first routing (fishbone clock): route the clock-port nets alone, before all other nets.
+# A strip net (UserCLK = UserCLKo feed-through, both edge pins on one layer and track) is drawn as
+# one straight wire and only its drops to the sinks are routed (clock_strip.tcl); other clock-port
+# nets are routed whole. Later global routing skips nets with a wire, detailed routing keeps the
+# strips FIXED.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 source [file join [file dirname [info script]] clock_strip.tcl]
 read_current_odb
@@ -13,8 +12,8 @@ if { ![info exists ::block] } { set ::block [ord::get_db_block] }
 
 source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
 source $::env(SCRIPTS_DIR)/openroad/common/set_layer_adjustments.tcl
-# Clock layer floor for this step only (the strip stays on the pin layer; CTS tree nets of
-# the later routing keep RT_CLOCK_MIN_LAYER, raising that broke their pin access: DRT-1231)
+# Clock layer floor for this step only: raising RT_CLOCK_MIN_LAYER for the later routing breaks
+# pin access of the CTS tree nets (DRT-1231)
 set cf_max [expr {[info exists ::env(RT_CLOCK_MAX_LAYER)] ? $::env(RT_CLOCK_MAX_LAYER) : $::env(RT_MAX_LAYER)}]
 if { [info exists ::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)] && $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER) != "" } {
     puts "\[INFO\] clock-first routing: clock layers $::env(FABULOUS_CLOCK_FIRST_MIN_LAYER)-$cf_max"
@@ -178,11 +177,9 @@ foreach name $strips {
     }
 }
 
-# The antenna rounds of the detailed routing reroute every net, the pre-routed strip included
-# (fbt20_s NPU_ACCUM_S: strip at 17.60 split at x 695-715 and 1045-1062 in the first round,
-# 143 ohm instead of ~16). Tag the strip nets; the detailed routing step (drt_routing_layers.tcl)
-# makes them FIXED right before routing and keeps their wire through the antenna repairs. Not
-# FIXED here: the antenna repair after global routing cannot handle FIXED nets (ANT-0016).
+# The antenna rounds of the detailed routing reroute every net, the drawn strip included. Tag the
+# strip nets: drt_routing_layers.tcl makes them FIXED right before detailed routing. Not FIXED
+# here: the antenna repair after global routing cannot handle FIXED nets (ANT-0016).
 if { ![info exists ::env(FABULOUS_CLOCK_STRIP_FIXED)] || $::env(FABULOUS_CLOCK_STRIP_FIXED) } {
     foreach name $names {
         set net [$block findNet $name]

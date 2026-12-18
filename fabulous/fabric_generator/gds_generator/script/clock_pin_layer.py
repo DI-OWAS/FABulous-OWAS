@@ -5,9 +5,8 @@ to the old centre that keeps the layer spacing (plus a clearance) to every
 obstruction given on that layer.
 
 --align PIN=REF (after the moves): PIN keeps its layer and edge and goes to the track
-nearest to REF's centre, clear of the obstructions and other pins on its layer. Used for
-the per-row UserCLK input pins of the west IO supertiles: at the height of their row's
-UserCLKo strip pin, so the row driver beside the input pin drives the strip straight.
+nearest to REF's centre, clear of the obstructions and other pins on its layer (e.g. a
+row clock input level with its row's strip pin, so the row driver drives it straight).
 """
 
 from typing import Any
@@ -134,10 +133,8 @@ def clock_pin_layer(
             horizontal_layer: bool = horizontal_layer,
         ) -> bool:
             t_lo, t_hi = c - half - spacing, c + half + spacing
-            # Keep the layer spacing to the keep-out strip along the parallel die edge:
-            # a TopMetal1 pin on the first track (0.82 um from the edge) cannot be
-            # reached without a spacing violation, and DRT pushed half of the strip onto
-            # Metal3 (fbt_nocf NPU_ACCUM_N).
+            # spacing to the keep-out strip along the parallel die edge: a pin on the
+            # first track cannot be reached without a spacing violation
             if t_lo < a_lo or t_hi > a_hi:
                 return False
             m_lo, m_hi = n_lo - spacing, n_hi + spacing
@@ -151,11 +148,9 @@ def clock_pin_layer(
 
         old = cy if horizontal_layer else cx
         if row_pitch > 0:
-            # The layer's track pitch need not divide the row pitch (TopMetal1 3.28 vs
-            # FLUT height 230.16), so a supertile's own track grid lands at a different
-            # offset in every row and abutted pins would miss each other. Use row 0's
-            # tracks shifted by whole rows instead (pins of upper rows may then sit off
-            # this tile's track grid).
+            # the track pitch need not divide the row pitch, so abutted pins of other
+            # rows would miss each other: use row 0's tracks shifted by whole rows (pins
+            # of upper rows may then sit off this tile's own track grid)
             p = round(row_pitch * dbu)
             o = die.yMin() if horizontal_layer else die.xMin()
             row = (old - o) // p

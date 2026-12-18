@@ -9,10 +9,9 @@ clk_leaf_<n>). FABulous.ClockBufferRow then moves the leaves under the clock str
 their bounding box (x in a wide row of flip-flops, y in a column), each leaf placed at
 the centroid of its group.
 --group-by name (before global placement): sinks in instance name order, leaves left
-unplaced for the global placer. The placer then sees the same netlist as with leaves in
-the RTL; synthesis numbers the flip-flops in BEL order, so name order gives the BEL
-groups of the generated leaves (FLUT51PSDM: the RTL leaves perturb its placement less
-than leaves added after global placement, which left the tile unroutable).
+unplaced for the global placer, which then sees the same netlist as with leaves in the
+RTL. Synthesis numbers the flip-flops in BEL order, so name order groups them by BEL.
+Leaves added after global placement can perturb a dense tile into congestion.
 
 Pins that stay on the clock port net: the tile ports, antenna diodes, and the instances
 matching --keep (the pass buffer that drives the clock output port).
@@ -47,7 +46,7 @@ def _drives_only_ports(inst):  # noqa: ANN001, ANN202
     if len(ins) != 1 or len(outs) != 1 or outs[0].getNet() is None:
         return False
     out_net = outs[0].getNet()
-    # OpenDB Python wrappers compare by object, not by instance: compare names
+    # older OpenDB SWIG wrappers compare by Python identity: compare names
     loads = [
         it
         for it in out_net.getITerms()

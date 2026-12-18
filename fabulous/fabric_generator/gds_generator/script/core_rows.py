@@ -1,13 +1,11 @@
 """OpenDB script: rebuild the cell rows and the core area from an exact core box.
 
 `initialize_floorplan` snaps the core's lower-left corner to whole rows (IFP-0028), so a
-core edge between two row positions (e.g. 1.68 um = 4 tracks of 0.42) cannot be set with
-CORE_AREA or the margin variables. This script destroys the floorplan rows and creates
-them again from the given box: as many full rows as fit from the box's lower edge, as
-many sites as fit from its left edge, orientations alternating from R0 like the
-floorplan. The core area is set to the rows' bounding box and written as the
-design__core__bbox metric (OpenROAD metrics JSON), which later steps (tile PDN stripe
-offsets) read.
+core edge between two row positions cannot be set with CORE_AREA or the margin
+variables. The rows are recreated from the box's lower-left corner (full rows and
+sites only, orientations alternating from R0 like the floorplan). The core area becomes
+the rows' bounding box and is written as the design__core__bbox metric, which later
+steps (tile PDN stripe offsets) read.
 """
 
 import click
@@ -70,8 +68,7 @@ def main(
         f"core_rows: {len(old)} rows replaced by {n_rows} rows x {n_sites} sites, core "
         f"{' '.join(um)}"
     )
-    # through the -metrics JSON like floorplan.tcl: a %OL_METRIC stdout line cannot
-    # carry a value with spaces
+    # metrics JSON like floorplan.tcl: a %OL_METRIC stdout line cannot carry spaces
     utl.metric("design__core__bbox", " ".join(um))
 
 

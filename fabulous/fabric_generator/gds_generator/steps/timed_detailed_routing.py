@@ -70,10 +70,9 @@ class FABulousDetailedRoutingTimed(OpenROAD.DetailedRouting):
         Variable(
             "FABULOUS_DRT_TOP_LAYER",
             str | None,
-            "Top layer for detailed routing when it must lie above RT_MAX_LAYER: "
-            "e.g. signals up to Metal4 (global routing) but the fishbone clock strip "
-            "on TopMetal1 (RT_CLOCK_MAX_LAYER). Without it DRT stops at RT_MAX_LAYER "
-            "and the TopMetal1 clock guides are disconnected (DRT-0218).",
+            "Top layer for detailed routing when it must lie above RT_MAX_LAYER, e.g. "
+            "for a clock strip on RT_CLOCK_MAX_LAYER. Without it DRT stops at "
+            "RT_MAX_LAYER and the clock guides above it are disconnected (DRT-0218).",
             default=None,
         ),
     ]
