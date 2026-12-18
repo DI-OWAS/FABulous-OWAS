@@ -95,6 +95,10 @@ runs:
       with:
         github-token: ${{ github.token }}
         version: ${{ steps.oss-cad-version.outputs.version }}
+    - name: Refresh apt package index
+      # setup-nvc and setup-ghdl install without refreshing the apt index
+      shell: bash
+      run: sudo apt-get update
     - name: Install NVC VHDL simulator
       uses: nickg/setup-nvc@v1
       if: ${{ inputs.install_nvc != 'false' }}
