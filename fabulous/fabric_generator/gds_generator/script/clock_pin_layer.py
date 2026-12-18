@@ -51,6 +51,11 @@ def _track_positions(block: Any, layer: Any, horizontal: bool) -> list[int]:  # 
     type=str,
     help="PIN=REF: move PIN on its own layer to the track nearest REF's centre.",
 )
+@click.option(
+    "--skip-missing",
+    is_flag=True,
+    help="Skip a --pin the design lacks (default pin list) instead of failing.",
+)
 @click.command()
 @click_odb
 def clock_pin_layer(
@@ -61,6 +66,7 @@ def clock_pin_layer(
     clearance: float,
     row_pitch: float,
     aligns: tuple[str, ...],
+    skip_missing: bool,
 ) -> None:
     """Move the given pins to `layer_name`, then align the `aligns` pins."""
     block = reader.block
@@ -88,11 +94,15 @@ def clock_pin_layer(
     for name in pins:
         bterm = block.findBTerm(name)
         if bterm is None:
+            if not skip_missing:
+                raise click.ClickException(f"Pin {name} not found")
             info(f"Pin {name} not found, skipping")
             continue
         bpins = list(bterm.getBPins())
         boxes = [b for bp in bpins for b in bp.getBoxes()]
         if not boxes:
+            if not skip_missing:
+                raise click.ClickException(f"Pin {name} has no shape")
             info(f"Pin {name} has no shape, skipping")
             continue
         # Copy everything needed from the old shape: it is freed with its pin below.
@@ -164,9 +174,12 @@ def clock_pin_layer(
             odb.dbBPin.destroy(bp)
         bp = odb.dbBPin.create(bterm)
         if on_vertical_edge:
-            odb.dbBox.create(bp, layer, n_lo, new - half, n_hi, new + half)
+            moved = [n_lo, new - half, n_hi, new + half]
         else:
-            odb.dbBox.create(bp, layer, new - half, n_lo, new + half, n_hi)
+            moved = [new - half, n_lo, new + half, n_hi]
+        odb.dbBox.create(bp, layer, *moved)
+        # the next pins keep the layer spacing to this one
+        inside.append(moved)
         bp.setPlacementStatus("FIRM")
         info(
             f"{name}: {old_layer} at {old / dbu:.3f} -> "

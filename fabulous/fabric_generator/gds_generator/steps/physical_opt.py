@@ -182,7 +182,8 @@ class FABulousClockPinLayer(OdbpyStep):
         Variable(
             "FABULOUS_CLOCK_PINS",
             list[str] | None,
-            "Pins to move; default: every CLOCK_PORT and CLOCK_PORT + 'o'.",
+            "Pins to move, each must exist; default: every CLOCK_PORT and "
+            "CLOCK_PORT + 'o' that the tile has.",
             default=None,
         ),
         Variable(
@@ -217,16 +218,18 @@ class FABulousClockPinLayer(OdbpyStep):
         """Pass pins, layer and the obstructions of that layer to the script."""
         layer = self.config["FABULOUS_CLOCK_PIN_LAYER"]
         pins = self.config["FABULOUS_CLOCK_PINS"]
-        if not pins:
-            pins = []
-            for port in _clock_ports(self.config):
-                pins += [port, f"{port}o"]
         args = [
             "--layer",
             layer,
             "--clearance",
             str(self.config["FABULOUS_CLOCK_PIN_CLEARANCE"]),
         ]
+        if not pins:
+            # a tile may lack the default output pin; listed pins must exist
+            args.append("--skip-missing")
+            pins = []
+            for port in _clock_ports(self.config):
+                pins += [port, f"{port}o"]
         if self.config["FABULOUS_CLOCK_PIN_ROW_PITCH"]:
             args += ["--row-pitch", str(self.config["FABULOUS_CLOCK_PIN_ROW_PITCH"])]
         for pin in pins:
