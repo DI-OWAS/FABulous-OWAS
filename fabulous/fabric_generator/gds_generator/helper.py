@@ -457,6 +457,7 @@ def start_flow(
     frm: str | None = None,
     run_tag: str | None = None,
     last_run: bool = False,
+    fork_tag: str | None = None,
 ) -> State:
     """Start `flow`, forking the selected run when starting from a step.
 
@@ -475,6 +476,8 @@ def start_flow(
         Run directory under `runs/` to fork, or to create or resume without `frm`.
     last_run : bool
         Select the newest run under `runs/`.
+    fork_tag : str | None
+        Run directory of the fork; default: LibreLane's time stamp.
 
     Returns
     -------
@@ -496,4 +499,4 @@ def start_flow(
     )
     state = State.loads((step_dir / "state_in.json").read_text())
     info(f"Forking '{source.name}' at '{frm}' into a new run.")
-    return flow.start(with_initial_state=state, frm=frm)
+    return flow.start(with_initial_state=state, frm=frm, tag=fork_tag)

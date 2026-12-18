@@ -15,6 +15,7 @@ from librelane.state.state import State
 from pytest_mock import MockerFixture
 
 from fabulous.custom_exception import CommandError
+from fabulous.fabric_generator.gds_generator.configmem_rounds import RUN_RECORD_NAME
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import OptMode
 from fabulous.fabric_generator.parser.parse_switchmatrix import parseList
 from fabulous.fabulous_repl.cmd_macro import _resolve_directional_fix
@@ -944,7 +945,9 @@ class TestGenMacroResume:
         flow.start.assert_called_once()
         assert flow.start.call_args.kwargs["frm"] == "OpenROAD.Floorplan"
         assert flow.start.call_args.kwargs["with_initial_state"].metrics["x"] == 1
-        assert "tag" not in flow.start.call_args.kwargs
+        fork_tag = flow.start.call_args.kwargs["tag"]
+        assert fork_tag != "RUN_A"
+        assert (tmp_path / "runs" / fork_tag / RUN_RECORD_NAME).is_file()
 
     @pytest.mark.parametrize(
         ("command", "own_step", "other_flow_step"),

@@ -269,6 +269,147 @@ def resumes_run(
     )
 
 
+# per run: the ConfigMem files the run started from, checked when it is resumed
+RUN_RECORD_NAME = "fabulous_configmem.json"
+
+
+def new_run_tag() -> str:
+    """Return a run tag in LibreLane's default format."""
+    return datetime.now().astimezone().strftime("RUN_%Y-%m-%d_%H-%M-%S")
+
+
+def resumed_run_dir(run_tag: str | None, last_run: bool, runs_dir: Path) -> Path | None:
+    """Return the run a tile build resumes or forks, None for a new run.
+
+    Parameters
+    ----------
+    run_tag : str | None
+        Run directory name under `runs_dir`.
+    last_run : bool
+        Whether the newest run is selected (by modification time, as LibreLane).
+    runs_dir : Path
+        The tile flow's `runs` directory.
+
+    Returns
+    -------
+    Path | None
+        The run directory, or None when no existing run is selected.
+    """
+    if run_tag is not None:
+        run = runs_dir / run_tag
+        return run if run.is_dir() else None
+    if not last_run or not runs_dir.is_dir():
+        return None
+    runs = [run for run in runs_dir.iterdir() if run.is_dir()]
+    return max(runs, key=lambda run: run.stat().st_mtime) if runs else None
+
+
+def write_run_record(run_dir: Path, csv_path: Path, hdl_path: Path) -> None:
+    """Record the ConfigMem files a run starts from in its run directory.
+
+    Parameters
+    ----------
+    run_dir : Path
+        The run directory, created if missing (LibreLane then starts a new run in
+        it, as the record is no step directory).
+    csv_path : Path
+        The tile's `<tile>_ConfigMem.csv`.
+    hdl_path : Path
+        The tile's ConfigMem HDL.
+    """
+    run_dir.mkdir(parents=True, exist_ok=True)
+    record = {"sha256": {p.name: sha256(p) for p in (csv_path, hdl_path)}}
+    (run_dir / RUN_RECORD_NAME).write_text(
+        json.dumps(record, indent=1), encoding="utf-8", newline="\n"
+    )
+
+
+def check_run_record(run_dir: Path, csv_path: Path, hdl_path: Path) -> bool:
+    """Check that the ConfigMem files are still the ones a resumed run started from.
+
+    Parameters
+    ----------
+    run_dir : Path
+        The run to resume or fork.
+    csv_path : Path
+        The tile's current `<tile>_ConfigMem.csv`.
+    hdl_path : Path
+        The tile's current ConfigMem HDL.
+
+    Returns
+    -------
+    bool
+        False when the run has no record (started by an older FABulous).
+
+    Raises
+    ------
+    FlowException
+        If a file differs from the one the run started from.
+    """
+    record = run_dir / RUN_RECORD_NAME
+    if not record.exists():
+        return False
+    recorded = json.loads(record.read_text(encoding="utf-8"))["sha256"]
+    for path in (csv_path, hdl_path):
+        if recorded.get(path.name) != sha256(path):
+            raise FlowException(
+                f"{path} changed since run {run_dir.name} started: its earlier steps "
+                "were built from the old file. Restore it or start a new run"
+            )
+    return True
+
+
+def run_selection_with_record(
+    frm: str | None,
+    run_tag: str | None,
+    last_run: bool,
+    runs_dir: Path,
+    csv_path: Path,
+    hdl_path: Path,
+) -> tuple[str | None, bool, str | None]:
+    """Check a resumed run's ConfigMem record, or record the files of a new run.
+
+    Parameters
+    ----------
+    frm : str | None
+        Step to start from.
+    run_tag : str | None
+        Run directory name under `runs_dir`.
+    last_run : bool
+        Whether the newest run is selected.
+    runs_dir : Path
+        The tile flow's `runs` directory.
+    csv_path : Path
+        The tile's `<tile>_ConfigMem.csv`.
+    hdl_path : Path
+        The tile's ConfigMem HDL.
+
+    Returns
+    -------
+    tuple[str | None, bool, str | None]
+        `run_tag`, `last_run` and `fork_tag` for `start_flow`: the checked run by
+        name, so the newly recorded fork directory is not taken for the newest run.
+    """
+    source = resumed_run_dir(run_tag, last_run, runs_dir)
+    if source is not None:
+        if not check_run_record(source, csv_path, hdl_path):
+            logger.warning(
+                f"Run {source.name} has no ConfigMem record (started by an older "
+                f"FABulous): {csv_path.name} is not checked against it"
+            )
+        if frm is None:
+            return source.name, False, None
+        fork_tag = new_run_tag()
+        write_run_record(runs_dir / fork_tag, csv_path, hdl_path)
+        return source.name, False, fork_tag
+    if frm is not None or last_run:
+        # no run to select: start_flow and LibreLane handle (or reject) these as before
+        return run_tag, last_run, None
+    tag = run_tag or new_run_tag()
+    write_run_record(runs_dir / tag, csv_path, hdl_path)
+    return tag, False, None
+
+
 @contextmanager
 def restored_on_failure(*paths: Path) -> Iterator[None]:
     """Put the files back as they were, or remove them again, if the block raises.

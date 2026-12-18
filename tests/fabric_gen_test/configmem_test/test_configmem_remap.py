@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import random
 from collections.abc import Callable
 from pathlib import Path
@@ -13,15 +14,20 @@ from pytest_mock import MockerFixture
 from fabulous.fabric_definition.supertile import SuperTile
 from fabulous.fabric_definition.tile import Tile
 from fabulous.fabric_generator.gds_generator.configmem_rounds import (
+    RUN_RECORD_NAME,
     check_configmem_records,
     check_configmem_view,
+    check_run_record,
     compare_final_placement,
     configmem_files_of_build,
     placed_latches_of_run,
     restored_on_failure,
+    resumed_run_dir,
     resumes_run,
     run_remap_rounds,
+    run_selection_with_record,
     write_configmem_view,
+    write_run_record,
 )
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import (
     OptMode,
@@ -431,3 +437,90 @@ def test_restored_on_failure(default_csv: Path) -> None:
     with restored_on_failure(default_csv):
         default_csv.write_text("kept\n", encoding="utf-8")
     assert default_csv.read_text(encoding="utf-8") == "kept\n"
+
+
+@pytest.fixture
+def configmem_files(default_csv: Path) -> tuple[Path, Path]:
+    """A tile's ConfigMem csv and HDL."""
+    hdl = default_csv.with_suffix(".v")
+    hdl.write_text("module T_ConfigMem; endmodule\n", encoding="utf-8")
+    return default_csv, hdl
+
+
+def test_run_record_catches_a_changed_file(
+    tmp_path: Path, configmem_files: tuple[Path, Path]
+) -> None:
+    """A run resumed after its csv changed fails; one without a record is unchecked."""
+    csv_path, hdl = configmem_files
+    run = tmp_path / "runs" / "RUN_A"
+    assert not check_run_record(run, csv_path, hdl)
+    write_run_record(run, csv_path, hdl)
+    assert check_run_record(run, csv_path, hdl)
+    csv_path.write_text(csv_path.read_text() + "\n", encoding="utf-8")
+    with pytest.raises(FlowException, match="changed since run RUN_A started"):
+        check_run_record(run, csv_path, hdl)
+
+
+def test_resumed_run_dir(tmp_path: Path) -> None:
+    """The selected existing run, by tag or newest; None for a new run."""
+    runs = tmp_path / "runs"
+    assert resumed_run_dir(None, True, runs) is None
+    (runs / "RUN_A").mkdir(parents=True)
+    (runs / "RUN_B").mkdir()
+    os.utime(runs / "RUN_A", (0, 0))
+    assert resumed_run_dir("RUN_A", False, runs) == runs / "RUN_A"
+    assert resumed_run_dir("RUN_C", False, runs) is None
+    assert resumed_run_dir(None, True, runs) == runs / "RUN_B"
+    assert resumed_run_dir(None, False, runs) is None
+
+
+@pytest.mark.parametrize(
+    ("frm", "run_tag", "last_run", "expected", "recorded"),
+    [
+        pytest.param(None, "NEW", False, ("NEW", False, None), ["NEW"], id="new"),
+        pytest.param(None, "RUN_A", False, ("RUN_A", False, None), [], id="resume"),
+        pytest.param(None, None, True, ("RUN_A", False, None), [], id="last-run"),
+        pytest.param(
+            "S", "RUN_A", False, ("RUN_A", False, "FORK"), ["FORK"], id="fork"
+        ),
+        pytest.param("S", None, False, (None, False, None), [], id="step-no-run"),
+    ],
+)
+def test_run_selection_with_record(
+    mocker: MockerFixture,
+    tmp_path: Path,
+    configmem_files: tuple[Path, Path],
+    frm: str | None,
+    run_tag: str | None,
+    last_run: bool,
+    expected: tuple[str | None, bool, str | None],
+    recorded: list[str],
+) -> None:
+    """New runs and forks get a record, resumed runs are checked and named."""
+    mocker.patch(
+        "fabulous.fabric_generator.gds_generator.configmem_rounds.new_run_tag",
+        return_value="FORK",
+    )
+    csv_path, hdl = configmem_files
+    runs = tmp_path / "runs"
+    write_run_record(runs / "RUN_A", csv_path, hdl)
+    before = {p.name for p in runs.iterdir()}
+    assert (
+        run_selection_with_record(frm, run_tag, last_run, runs, csv_path, hdl)
+        == expected
+    )
+    new = {p.name for p in runs.iterdir()} - before
+    assert new == set(recorded)
+    assert all((runs / name / RUN_RECORD_NAME).is_file() for name in new)
+
+
+def test_run_selection_refuses_a_changed_csv(
+    tmp_path: Path, configmem_files: tuple[Path, Path]
+) -> None:
+    """Resuming or forking a run whose csv changed stops before the flow starts."""
+    csv_path, hdl = configmem_files
+    runs = tmp_path / "runs"
+    write_run_record(runs / "RUN_A", csv_path, hdl)
+    csv_path.write_text(csv_path.read_text() + "\n", encoding="utf-8")
+    with pytest.raises(FlowException, match="changed since run RUN_A"):
+        run_selection_with_record(None, None, True, runs, csv_path, hdl)
