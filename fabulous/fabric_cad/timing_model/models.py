@@ -501,6 +501,9 @@ class TimingModelTileSourceFiles(BaseModel):
         The path to the netlist file for the tile, or None if not applicable.
     rc_file : Path | None
         The path to the RC file for the tile, or None if not applicable.
+    sdc_file : Path | None
+        The path to an SDC file for the tile (physical mode), e.g. `set_load` on the
+        outputs and `set_input_transition` on the inputs, or None if not applicable.
     """
 
     model_config = ConfigDict(strict=False, validate_assignment=True, extra="forbid")
@@ -508,6 +511,7 @@ class TimingModelTileSourceFiles(BaseModel):
     rtl_files: list[Path] | Path | None = None
     netlist_file: Path | None = None
     rc_file: Path | None = None
+    sdc_file: Path | None = None
 
 
 class TimingModelConfig(BaseModel):

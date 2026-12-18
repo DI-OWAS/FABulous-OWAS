@@ -9,6 +9,7 @@ from fabulous.fabric_cad.gen_npnr_model import (
     PLACEMENT_ESTIMATE_TEXT,
     belLines,
     genNextpnrModel,
+    placement_estimate_text,
     write_nextpnr_timing_files,
 )
 from fabulous.fabric_cad.timing_model.models import (
@@ -154,6 +155,20 @@ def test_placement_estimate_text_has_tunables_and_type_blocks() -> None:
     # The representative IO register arcs.
     assert "SetupHold,I0,CLK,2.5,0.1\n" in text
     assert "ClkToOut,O0,CLK,2.5" in text
+
+
+def test_placement_estimate_text_default_is_placeholder_model() -> None:
+    """Without a characterized pip model the estimate stays the static default."""
+    assert placement_estimate_text() == PLACEMENT_ESTIMATE_TEXT
+
+
+def test_placement_estimate_text_scales_with_characterized_pip_delays() -> None:
+    """Estimate keys follow the mean pip delay relative to the placeholder."""
+    text = placement_estimate_text(0.8)
+    assert "pipDelayScale=1.0" in text
+    assert "delayScale=6\n" in text
+    assert "delayOffset=6\n" in text
+    assert "delayEpsilon=0.25" in text
 
 
 def test_genNextpnrModel_bel_timing_unaffected_by_real_pip_delay(
@@ -330,3 +345,24 @@ def test_write_nextpnr_timing_files_writes_only_selected_outputs(
 
     assert pip_path.exists() is pip_exists
     assert bel_path.exists() is bel_exists
+
+
+def test_write_nextpnr_timing_files_writes_scaled_placement_estimate(
+    lut_fabric: Fabric, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """A timing-model pips.txt gets a matching placement_estimate.txt beside it."""
+    fake_model = mocker.Mock()
+    fake_model.pip_delay.return_value = 0.8
+    fake_model.bel_timing.return_value = BelTiming()
+
+    write_nextpnr_timing_files(
+        lut_fabric,
+        pip_output_file=tmp_path / "pips.txt",
+        bel_output_file=tmp_path / "bel.v3.txt",
+        delay_model=fake_model,
+        target=TimingModelTarget.PIPS,
+    )
+
+    estimate = (tmp_path / "placement_estimate.txt").read_text()
+    assert "pipDelayScale=1.0" in estimate
+    assert "delayScale=6\n" in estimate
