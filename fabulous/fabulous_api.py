@@ -47,6 +47,8 @@ from fabulous.fabric_generator.gds_generator.configmem_rounds import (
     compare_final_placement,
     configmem_files_of_build,
     placed_latches_of_run,
+    restored_on_failure,
+    resumes_run,
     run_remap_rounds,
     write_configmem_view,
 )
@@ -724,7 +726,7 @@ class FABulous_API:
         configmem_hdl = configmem_csv.with_suffix(self.fileExtension)
         remap = None
         if flow.config["FABULOUS_CONFIGMEM_REMAP"]:
-            if frm is not None or last_run:
+            if resumes_run(frm, run_tag, last_run, Path(flow.design_dir) / "runs"):
                 logger.info(
                     "Resuming a run: the ConfigMem remap rounds are skipped, the "
                     f"frame-bit order in {configmem_csv} is used as is"
@@ -740,14 +742,15 @@ class FABulous_API:
                 tag = run_tag or datetime.now().astimezone().strftime(
                     "RUN_%Y-%m-%d_%H-%M-%S"
                 )
-                remap = run_remap_rounds(
-                    tile,
-                    flow.config,
-                    make_flow,
-                    regenerate_configmem,
-                    configmem_csv,
-                    tag,
-                )
+                with restored_on_failure(configmem_csv, configmem_hdl):
+                    remap = run_remap_rounds(
+                        tile,
+                        flow.config,
+                        make_flow,
+                        regenerate_configmem,
+                        configmem_csv,
+                        tag,
+                    )
                 run_tag = tag
                 flow = make_flow({})
         result = start_flow(flow, frm=frm, run_tag=run_tag, last_run=last_run)
