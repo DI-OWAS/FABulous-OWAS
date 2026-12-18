@@ -678,3 +678,9 @@ class TestComputeBinarySearchDimensions:
         )
         # (2 + 10) / 2 = 6.
         assert new_w == Decimal(6)
+
+
+def test_loop_declares_the_clock_strip_check_settings() -> None:
+    """A ClockStripCheck substituted into the loop gets its configured values."""
+    names = {v.name for v in TileAreaOptimisation.config_vars}
+    assert {"FABULOUS_CLOCK_STRIP_CHECK_FAIL", "FABULOUS_CLOCK_STRIP_MAX_GAP"} <= names
