@@ -42,7 +42,9 @@ def test_invalid_script(tmp_path: Path, invalid: str) -> None:
 @pytest.mark.parametrize("setting", ["omitted", "null", "file", "missing"])
 def test_script_variable(tmp_path: Path, setting: str) -> None:
     """LibreLane validates the optional path and defaults it to null."""
-    variable = FABulousSynthesis.config_vars[-1]
+    (variable,) = [
+        v for v in FABulousSynthesis.config_vars if v.name == "FABULOUS_SYNTH_SCRIPT"
+    ]
     values = {}
     path = tmp_path / "recipe.py"
     if setting == "file":
