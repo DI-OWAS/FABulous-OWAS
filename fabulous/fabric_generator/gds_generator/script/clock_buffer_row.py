@@ -104,6 +104,12 @@ def _strip_pin_x(inst, strip_nets, orient):  # noqa: ANN001, ANN202
     return None
 
 
+def _drop_power_cols(power, row_box, y_strip):  # noqa: ANN001, ANN202
+    """Return the x ranges of the power wires crossed from the row to the strip."""
+    ya, yb = min(row_box.yMin(), y_strip), max(row_box.yMax(), y_strip)
+    return [(a, b) for a, b, y0, y1 in power if y0 < yb and y1 > ya]
+
+
 def _row_at(rows, y):  # noqa: ANN001, ANN202
     return min(
         rows,
@@ -313,6 +319,8 @@ def main(
             pin_name = None
         if not pin_c:
             y_strip, strip = _strip_y(inst)
+            # the drop runs to the strip itself, also from a row-offset buffer
+            y_strip_line = y_strip
             if any(it.getMTerm().getName() in OUT_PINS for it in inst.getITerms()):
                 n = n_on_strip.get(strip, 0)
                 n_on_strip[strip] = n + 1
@@ -349,9 +357,7 @@ def main(
             pin_x = _strip_pin_x(inst, y_by_net, row.getOrient()) if power else None
             power_cols = []
             if pin_x is not None:
-                # wires crossed by the drop between the row and the strip
-                ya, yb = min(rb.yMin(), y_strip), max(rb.yMax(), y_strip)
-                power_cols = [(a, b) for a, b, y0, y1 in power if y0 < yb and y1 > ya]
+                power_cols = _drop_power_cols(power, rb, y_strip_line)
 
             def free(
                 x: int,
