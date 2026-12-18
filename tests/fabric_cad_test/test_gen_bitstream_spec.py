@@ -19,9 +19,11 @@ import shutil
 from pathlib import Path
 
 import pytest
+from pytest_mock import MockerFixture
 
 from fabulous.fabric_cad.gen_bitstream_spec import (
     border_rows_have_config_bits,
+    config_mem_csv_path,
     generateBitstreamSpec,
 )
 from fabulous.fabric_definition.bel import Bel
@@ -513,3 +515,16 @@ def test_bitstream_spec_assigns_bit_offsets_in_insertion_order(
     # Immutable wires emit empty bit maps.
     assert tile_spec["W_A.W_B"] == {}
     assert tile_spec["W_C.W_D"] == {}
+
+
+def test_config_mem_csv_path_of_supertile_without_matrix(
+    mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """A legacy-layout supertile without a switch matrix gets the default path."""
+    mocker.patch(
+        "fabulous.fabric_cad.gen_bitstream_spec.get_context",
+        return_value=mocker.Mock(proj_dir=tmp_path),
+    )
+    tile = mocker.Mock(tileDir=tmp_path / "fabric.csv", switch_matrix=None)
+    tile.name = "DSP"
+    assert config_mem_csv_path(tile) == tmp_path / "Tile" / "DSP" / "DSP_ConfigMem.csv"

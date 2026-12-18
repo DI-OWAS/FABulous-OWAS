@@ -43,9 +43,9 @@ def config_mem_csv_path(tile: Tile | SuperTile) -> Path:
         return tile.tileDir.parent / f"{tile.name}_ConfigMem.csv"
     # Backward compat: in the old fabric.csv-embedded layout the
     # tile's real location comes from its switch-matrix file path.
-    matrix_file = tile.switch_matrix.matrix_file
-    if matrix_file.is_file():
-        return matrix_file.parent / f"{tile.name}_ConfigMem.csv"
+    # a supertile may have no switch matrix of its own
+    if tile.switch_matrix is not None and tile.switch_matrix.matrix_file.is_file():
+        return tile.switch_matrix.matrix_file.parent / f"{tile.name}_ConfigMem.csv"
     path = get_context().proj_dir / "Tile" / tile.name / f"{tile.name}_ConfigMem.csv"
     logger.warning(
         f"MatrixDir for {tile.name} is not a valid file or directory. "
