@@ -145,16 +145,17 @@
     "nextpnr-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1790925088,
-        "narHash": "sha256-6cSQhO/Uuml9e1WP3IMDzwIwDhp7G3qqQmlemupzwCQ=",
+        "lastModified": 1796394460,
+        "narHash": "sha256-1x14CD1EKSBwIKktMWHxZnY3v8W5pmuWC0oJPwaFb/g=",
         "owner": "YosysHQ",
         "repo": "nextpnr",
-        "rev": "e2fe86b3ce6feaa3f09d8db5c0971c1cda3fc641",
+        "rev": "ff473630dce6f4bd4859f1bdff397eec428ab160",
         "type": "github"
       },
       "original": {
         "owner": "YosysHQ",
         "repo": "nextpnr",
+        "rev": "ff473630dce6f4bd4859f1bdff397eec428ab160",
         "type": "github"
       }
     },
