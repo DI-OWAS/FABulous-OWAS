@@ -168,9 +168,9 @@ class FABulousClockPinLayer(OdbpyStep):
     config_vars = AddRoutingObstructions.config_vars + [
         Variable(
             "FABULOUS_CLOCK_PIN_LAYER",
-            str,
-            "Routing layer for the clock pins.",
-            default="TopMetal1",
+            str | None,
+            "Routing layer for the clock pins. Required when the step runs.",
+            default=None,
         ),
         Variable(
             "FABULOUS_CLOCK_PINS",
@@ -210,6 +210,8 @@ class FABulousClockPinLayer(OdbpyStep):
     def get_command(self) -> list[str]:
         """Pass pins, layer and the obstructions of that layer to the script."""
         layer = self.config["FABULOUS_CLOCK_PIN_LAYER"]
+        if layer is None:
+            raise ValueError(f"{self.id}: FABULOUS_CLOCK_PIN_LAYER is not set")
         pins = self.config["FABULOUS_CLOCK_PINS"]
         args = [
             "--layer",

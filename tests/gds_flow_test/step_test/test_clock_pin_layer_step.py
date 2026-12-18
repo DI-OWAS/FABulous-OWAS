@@ -45,3 +45,20 @@ def test_only_default_pins_may_be_missing(
     assert ("--skip-missing" in command) is skip_missing
     listed = [command[i + 1] for i, arg in enumerate(command) if arg == "--pin"]
     assert listed == expected_pins
+
+
+def test_unset_pin_layer_fails(mock_config: Config, mock_state: State) -> None:
+    """The pin layer has no PDK default: a run without it stops."""
+    config = mock_config.copy(
+        CLOCK_PORT="UserCLK",
+        FABULOUS_CLOCK_PINS=None,
+        FABULOUS_CLOCK_PIN_LAYER=None,
+        FABULOUS_CLOCK_PIN_CLEARANCE=0,
+        FABULOUS_CLOCK_PIN_ROW_PITCH=None,
+        FABULOUS_CLOCK_PIN_ALIGN=None,
+        ROUTING_OBSTRUCTIONS=[],
+    )
+    step = FABulousClockPinLayer(config, mock_state)
+    step.config = config
+    with pytest.raises(ValueError, match="FABULOUS_CLOCK_PIN_LAYER is not set"):
+        step.get_command()
