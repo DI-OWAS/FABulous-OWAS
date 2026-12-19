@@ -1,5 +1,6 @@
 """Tests for deriving the config ports of the top wrapper from eFPGA_Config."""
 
+import re
 import shutil
 from pathlib import Path
 
@@ -11,11 +12,23 @@ from fabulous.fabric_definition.fabric import Fabric
 from fabulous.fabric_generator.code_generator.code_generator_Verilog import (
     VerilogCodeGenerator,
 )
+from fabulous.fabric_generator.code_generator.code_generator_VHDL import (
+    VHDLCodeGenerator,
+)
+from fabulous.fabric_generator.gen_fabric.gen_fabric import (
+    generateFabric,
+    user_clk_chain_heads,
+)
 from fabulous.fabric_generator.gen_fabric.gen_top_wrapper import (
     generateTopWrapper,
     read_config_ports,
 )
-from tests.conftest import VERILOG_SOURCE_PATH, make_empty_tile, make_fabric_from_grid
+from tests.conftest import (
+    VERILOG_SOURCE_PATH,
+    VHDL_SOURCE_PATH,
+    make_empty_tile,
+    make_fabric_from_grid,
+)
 
 FRAME_BUS = """
     output wire [31:0] ConfigWriteData,
@@ -164,3 +177,56 @@ def test_generate_top_wrapper_rejects_io_clash(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="clash with fabric IO ports"):
         generateTopWrapper(writer, make_io_fabric("Rx"))
     assert writer.content == []
+
+
+@pytest.mark.parametrize("per_chain", [True, False])
+@pytest.mark.parametrize(
+    ("suffix", "template"), [(".v", VERILOG_SOURCE_PATH), (".vhdl", VHDL_SOURCE_PATH)]
+)
+def test_top_wrapper_drives_each_user_clk_port(
+    tmp_path: Path, per_chain: bool, suffix: str, template: Path
+) -> None:
+    """The fabric has one UserCLK port per chain head, each driven by the wrapper CLK.
+
+    Without `user_clk_port_per_chain` the shared `UserCLK` port stays.
+    """
+    fabric_dir = tmp_path / "Fabric"
+    shutil.copytree(template / "Fabric", fabric_dir)
+    grid = [[make_empty_tile(f"T{y}_{x}") for x in range(3)] for y in range(2)]
+    fabric = make_fabric_from_grid(grid)
+    fabric.fabric_dir = tmp_path / "fabric.csv"
+    fabric.user_clk_port_per_chain = per_chain
+    for name in fabric.tileDic:
+        # the VHDL fabric declares a component per tile from its entity
+        stub = tmp_path / "Tile" / name / f"{name}.vhdl"
+        stub.parent.mkdir(parents=True)
+        stub.write_text(
+            f"entity {name} is\n"
+            "    Port (UserCLK : in STD_LOGIC);\n"
+            f"end entity {name};\n"
+        )
+    heads = user_clk_chain_heads(fabric)
+    assert len(heads) > 1
+    ports = [f"Tile_X{x}Y{y}_UserCLK" for x, y in heads] if per_chain else ["UserCLK"]
+    writer_cls = VerilogCodeGenerator if suffix == ".v" else VHDLCodeGenerator
+
+    fabric_writer = writer_cls()
+    fabric_writer.outFileName = fabric_dir / f"{fabric.name}{suffix}"
+    generateFabric(fabric_writer, fabric)
+    top_writer = writer_cls()
+    top_writer.outFileName = fabric_dir / f"{fabric.name}_top{suffix}"
+    generateTopWrapper(top_writer, fabric)
+
+    fabric_hdl = fabric_writer.outFileName.read_text()
+    top_hdl = top_writer.outFileName.read_text()
+    if suffix == ".v":
+        declared = re.findall(r"^\s*input\s+(\w*UserCLK)\b", fabric_hdl, re.MULTILINE)
+        driven = re.findall(r"\.(\w*UserCLK)\s*\(\s*CLK\s*\)", top_hdl)
+    else:
+        entity = fabric_hdl[: fabric_hdl.index(f"end entity {fabric.name};")]
+        declared = re.findall(
+            r"^\s*(\w*UserCLK)\s*:\s*in\s+STD_LOGIC", entity, re.MULTILINE
+        )
+        driven = re.findall(r"^\s*(\w*UserCLK)\s*=>\s*CLK\b", top_hdl, re.MULTILINE)
+    assert declared == ports
+    assert driven == ports
