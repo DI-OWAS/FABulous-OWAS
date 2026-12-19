@@ -129,7 +129,9 @@ if { $use_repair_design } {
     # its slew target is the selection limit, as the estimate falls short of the routed slew
     foreach net $excluded { set_dont_touch $net }
     set slew_margin [expr {100.0 * (1.0 - $slew_limit / $::env(MAX_TRANSITION_CONSTRAINT))}]
-    repair_design -verbose -slew_margin $slew_margin -cap_margin $::env(DESIGN_REPAIR_MAX_CAP_PCT)
+    # unplaced loads all sit at the origin: without -pre_placement repair_design leaves their fanout alone
+    set placement_flag [expr {$before_placement ? "-pre_placement" : ""}]
+    repair_design -verbose {*}$placement_flag -slew_margin $slew_margin -cap_margin $::env(DESIGN_REPAIR_MAX_CAP_PCT)
     foreach net $excluded { unset_dont_touch $net }
     set selected {}
 }
