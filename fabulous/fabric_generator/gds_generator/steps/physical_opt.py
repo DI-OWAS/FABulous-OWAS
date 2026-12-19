@@ -957,12 +957,12 @@ class FABulousTargetedRepairPostGRT(FABulousTargetedRepair):
 class FABulousTargetedRepairPrePlace(FABulousTargetedRepair):
     """Repair fanout of the filtered nets before global placement.
 
-    Same filters as `FABulous.TargetedRepair` in its repair_design mode
-    (FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN), run on the unplaced netlist: without
-    wires only the fanout and pin-load limits act, and the global placer places the
-    load-splitting buffers with the rest of the design instead of legalisation
+    Same filters as `FABulous.TargetedRepair`, always repaired through repair_design
+    (whatever FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN says), on the unplaced netlist:
+    without wires only the fanout and pin-load limits act, and the global placer places
+    the load-splitting buffers with the rest of the design instead of legalisation
     squeezing them in next to their drivers. Slew repair stays with the placed and
-    routed variants.
+    routed variants, which may use the upsize table.
     """
 
     id = "FABulous.TargetedRepairPrePlace"

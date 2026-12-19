@@ -41,9 +41,8 @@ if { [info exists ::env(FABULOUS_TARGETED_REPAIR_SLEW_LIMIT)] } {
 }
 set use_repair_design [expr {[info exists ::env(FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN)] \
     && $::env(FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN)}]
-if { $before_placement && !$use_repair_design } {
-    error "targeted repair: before placement only FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN can repair"
-}
+# unplaced cells have no location for the table repair's buffer: always repair_design before placement
+if { $before_placement } { set use_repair_design 1 }
 # nets matching this are buffered even when their driver has an upsize entry; unset matches nothing
 set buffer_nets_rx {^$}
 if { [info exists ::env(FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX)] } {
