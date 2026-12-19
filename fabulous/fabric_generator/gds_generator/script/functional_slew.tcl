@@ -1,7 +1,8 @@
-# STA_EXTRA_CORNER_TCL_FILE of OpenROAD.STAPostPNR in FABulous tiles: max-slew violations of the functional nets.
-# Configuration nets are static in operation and not counted: frame data/strobe nets (FABulous names) and every
-# net with a pin on a latch (in a FABulous tile all latches are configuration latches).
-# Writes design__functional_max_slew_violation__count__corner:<corner> for FABulous.FunctionalMaxSlewViolations.
+# STA_EXTRA_CORNER_TCL_FILE of OpenROAD.STAPostPNR in FABulous tiles: max-slew, max-capacitance and max-fanout
+# violations of the functional nets. Configuration nets are static in operation and not counted: frame data/strobe
+# nets (FABulous names) and every net with a pin on a latch (in a FABulous tile all latches are configuration latches).
+# Writes design__functional_max_{slew,cap,fanout}_violation__count__corner:<corner> for the
+# FABulous.FunctionalMax{Slew,Cap,Fanout}Violations checkers.
 set functional_slew_frame_rx {Frame(Data|Strobe)}
 
 proc functional_slew_is_latch { cell } {
@@ -31,17 +32,29 @@ proc functional_slew_is_config_net { net } {
     return 0
 }
 
-set functional_slew_count 0
-foreach pin [sta::check_slew_limits NULL 1 [sta::cmd_corner] max] {
-    if { [$pin is_top_level_port] } {
-        # get_nets gives NULL for a top-level port pin, its net hangs on the port's term
-        set net [[$pin term] net]
-    } else {
-        set net [get_nets -of_objects $pin]
-    }
-    if { [functional_slew_is_config_net $net] } { continue }
-    incr functional_slew_count
-    puts "functional max slew violation: [get_full_name $pin] ([get_full_name $net])"
+proc functional_slew_net_of { pin } {
+    # get_nets gives NULL for a top-level port pin, its net hangs on the port's term
+    if { [$pin is_top_level_port] } { return [[$pin term] net] }
+    return [get_nets -of_objects $pin]
 }
-puts "functional max slew violation count $functional_slew_count"
-write_metric_int "design__functional_max_slew_violation__count__corner:$corner_name" $functional_slew_count
+
+proc functional_slew_count { kind pins } {
+    set count 0
+    foreach pin $pins {
+        set net [functional_slew_net_of $pin]
+        if { [functional_slew_is_config_net $net] } { continue }
+        incr count
+        puts "functional max $kind violation: [get_full_name $pin] ([get_full_name $net])"
+    }
+    puts "functional max $kind violation count $count"
+    return $count
+}
+
+set functional_slew_corner [sta::cmd_corner]
+write_metric_int "design__functional_max_slew_violation__count__corner:$corner_name" \
+    [functional_slew_count slew [sta::check_slew_limits NULL 1 $functional_slew_corner max]]
+write_metric_int "design__functional_max_cap_violation__count__corner:$corner_name" \
+    [functional_slew_count cap [sta::check_capacitance_limits NULL 1 $functional_slew_corner max]]
+# fanout limits have no corner; counted per corner so each checker reads the same metric shape
+write_metric_int "design__functional_max_fanout_violation__count__corner:$corner_name" \
+    [functional_slew_count fanout [sta::check_fanout_limits NULL 1 max]]
