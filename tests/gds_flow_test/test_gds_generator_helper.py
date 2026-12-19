@@ -23,6 +23,9 @@ from fabulous.fabric_generator.gds_generator.helper import (
     round_up_decimal,
     start_flow,
 )
+from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import (
+    TileAreaOptimisation,
+)
 
 
 @pytest.fixture
@@ -319,13 +322,26 @@ def _obs_config(
 ) -> MagicMock:
     """Mock config for get_routing_obstructions: die 100 x 100, given `get` values."""
     mock_config.get.side_effect = lambda key, default=None: get_values.get(key, default)
-    mock_config.__getitem__.side_effect = lambda key: {
+    fixed = {
         "DIE_AREA": (0, 0, 100, 100),
         "IO_PIN_V_LAYER": "M1",
         "IO_PIN_H_LAYER": "M2",
         "FP_TRACKS_INFO": str(tracks),
-    }.get(key)
+    }
+    mock_config.__getitem__.side_effect = lambda key: fixed.get(
+        key, get_values.get(key)
+    )
     return mock_config
+
+
+# stripe pair 2 + 1 + 2 = 5 um high every 40 um from 10 um: bands at 10, 50 and 90
+PDN_BANDS = {
+    "PDN_HORIZONTAL_LAYER": "M3",
+    "PDN_HWIDTH": Decimal(2),
+    "PDN_HSPACING": Decimal(1),
+    "PDN_HOFFSET": Decimal(10),
+    "PDN_HPITCH": Decimal(40),
+}
 
 
 class TestParseLefMinSpacing:
@@ -529,3 +545,122 @@ class TestStartFlow:
         flow = mocker.MagicMock(design_dir=str(runs))
         start_flow(flow, frm="OpenROAD.Floorplan", run_tag="RUN_A", fork_tag="FORK")
         assert flow.start.call_args.kwargs["tag"] == "FORK"
+
+
+class TestPdnBandObstructions:
+    """Tests for the PDN band obstructions of get_routing_obstructions."""
+
+    @staticmethod
+    def bands(result: list[tuple[str, Any, Any, Any, Any]], layer: str) -> list:
+        """Boxes on `layer` across the die width (the edge obstructions are not)."""
+        return [
+            obs[1:]
+            for obs in result
+            if obs[0] == layer and obs[1] == 0 and 0 <= obs[2] < 100
+        ]
+
+    @pytest.mark.parametrize(
+        ("values", "layer", "expected"),
+        [
+            pytest.param(
+                {**PDN_BANDS, "FABULOUS_PDN_BAND_OBSTRUCTIONS": False},
+                "M3",
+                [],
+                id="off",
+            ),
+            pytest.param(
+                {**PDN_BANDS, "FABULOUS_PDN_BAND_OBSTRUCTIONS": True},
+                "M3",
+                [(0, 10, 100, 15), (0, 50, 100, 55), (0, 90, 100, 95)],
+                id="on",
+            ),
+            pytest.param(
+                {
+                    **PDN_BANDS,
+                    "FABULOUS_PDN_BAND_OBSTRUCTIONS": True,
+                    "FABULOUS_PDN_BAND_MARGIN": "0.5",
+                },
+                "M3",
+                [(0, 9.5, 100, 15.5), (0, 49.5, 100, 55.5), (0, 89.5, 100, 95.5)],
+                id="margin",
+            ),
+            pytest.param(
+                {
+                    **PDN_BANDS,
+                    "FABULOUS_PDN_BAND_OBSTRUCTIONS": True,
+                    "PDN_HORIZONTAL_LAYER": "M2",
+                },
+                "M2",
+                [(0, 10, 100, 15), (0, 50, 100, 55), (0, 90, 100, 95)],
+                id="layer_from_config",
+            ),
+            pytest.param(
+                {
+                    **PDN_BANDS,
+                    "FABULOUS_PDN_BAND_OBSTRUCTIONS": True,
+                    "ROUTING_OBSTRUCTIONS": [("M3", 1, 20, 99, 30)],
+                },
+                "M3",
+                [(1, 20, 99, 30)],
+                id="user_obstructions_win",
+            ),
+        ],
+    )
+    def test_bands(
+        self,
+        sample_tracks_file: Path,
+        mock_config: MagicMock,
+        values: dict[str, Any],
+        layer: str,
+        expected: list[tuple[Any, Any, Any, Any]],
+    ) -> None:
+        """Bands follow the PDN_H* values, only when switched on and not overridden."""
+        _obs_config(mock_config, sample_tracks_file, values)
+
+        result = get_routing_obstructions(mock_config)
+
+        user_boxes = [
+            tuple(obs[1:]) for obs in result if obs[0] == layer and obs[1] == 1
+        ]
+        assert sorted(self.bands(result, layer) + user_boxes) == sorted(expected)
+        assert len(result) == 12 + len(expected)
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "PDN_HORIZONTAL_LAYER",
+            "PDN_HWIDTH",
+            "PDN_HSPACING",
+            "PDN_HOFFSET",
+            "PDN_HPITCH",
+        ],
+    )
+    def test_missing_pdn_value(
+        self, sample_tracks_file: Path, mock_config: MagicMock, key: str
+    ) -> None:
+        """Switched on, a missing PDN_H* value is an error that names it."""
+        values = {**PDN_BANDS, "FABULOUS_PDN_BAND_OBSTRUCTIONS": True}
+        del values[key]
+        _obs_config(mock_config, sample_tracks_file, values)
+
+        with pytest.raises(ValueError, match=key):
+            get_routing_obstructions(mock_config)
+
+    def test_layer_without_tracks(
+        self, sample_tracks_file: Path, mock_config: MagicMock
+    ) -> None:
+        """Switched on, a layer that is not in FP_TRACKS_INFO is an error."""
+        values = {
+            **PDN_BANDS,
+            "FABULOUS_PDN_BAND_OBSTRUCTIONS": True,
+            "PDN_HORIZONTAL_LAYER": "M5",
+        }
+        _obs_config(mock_config, sample_tracks_file, values)
+
+        with pytest.raises(ValueError, match="M5 is not a layer"):
+            get_routing_obstructions(mock_config)
+
+    def test_on_by_default(self) -> None:
+        """The tile flow variable switches the bands on unless a config turns it off."""
+        variables = {v.name: v for v in TileAreaOptimisation.config_vars}
+        assert variables["FABULOUS_PDN_BAND_OBSTRUCTIONS"].default is True

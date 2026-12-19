@@ -239,6 +239,16 @@ def get_edge_obstruction_offsets(
     return {n: spacing.get(n, Decimal(0)) / 2 for n in layer_names}
 
 
+# PDN values that place the band obstructions over the parent's horizontal stripes
+PDN_BAND_KEYS = (
+    "PDN_HORIZONTAL_LAYER",
+    "PDN_HWIDTH",
+    "PDN_HSPACING",
+    "PDN_HOFFSET",
+    "PDN_HPITCH",
+)
+
+
 def get_routing_obstructions(
     config: Config,
 ) -> list[tuple[str, Decimal, Decimal, Decimal, Decimal]]:
@@ -260,7 +270,8 @@ def get_routing_obstructions(
     Raises
     ------
     ValueError
-        If the entry is not a valid obstruction.
+        If the entry is not a valid obstruction, or if FABULOUS_PDN_BAND_OBSTRUCTIONS
+        is on and a PDN_H* value is missing or the layer has no tracks.
     """
     obstructions = config.get("ROUTING_OBSTRUCTIONS") or []
     _, _, width, height = config["DIE_AREA"]
@@ -297,16 +308,27 @@ def get_routing_obstructions(
             (width + eo, zero, width + eo + x_pitch / 2, height)
         )
 
-    # TODO: the layer name and PDN stripe layout are specific to the MLFPGA fabric
-    # and may break the flow for other PDKs. Revisit before integrating upstream.
-    if "TopMetal1" not in provided_layers and "TopMetal1" in layers:
+    band_layer = config.get("PDN_HORIZONTAL_LAYER")
+    if (
+        config.get("FABULOUS_PDN_BAND_OBSTRUCTIONS")
+        and band_layer not in provided_layers
+    ):
+        missing = [key for key in PDN_BAND_KEYS if config.get(key) is None]
+        if missing:
+            raise ValueError(
+                f"FABULOUS_PDN_BAND_OBSTRUCTIONS needs {', '.join(missing)}"
+            )
+        if band_layer not in layers:
+            raise ValueError(
+                f"PDN_HORIZONTAL_LAYER {band_layer} is not a layer in FP_TRACKS_INFO"
+            )
         obstruction_width = 2 * config["PDN_HWIDTH"] + config["PDN_HSPACING"]
-        # the parent's TopMetal1 rows (pitch on the manufacturing grid) drift against
-        # these bands
-        margin = Decimal(config.get("FABULOUS_TM1_BAND_MARGIN") or 0)
+        # the parent's stripes (pitch on the manufacturing grid) drift against these
+        # bands
+        margin = Decimal(config.get("FABULOUS_PDN_BAND_MARGIN") or 0)
         stripe_start = config["PDN_HOFFSET"]
         while stripe_start < height:
-            parsed_obstructions["TopMetal1"].append(
+            parsed_obstructions[band_layer].append(
                 (
                     0,
                     stripe_start - margin,
