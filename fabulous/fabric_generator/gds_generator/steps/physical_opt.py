@@ -940,16 +940,35 @@ class FABulousTargetedRepairPostGRT(FABulousTargetedRepair):
     id = "FABulous.TargetedRepairPostGRT"
     name = "Targeted Repair (Post-Global Routing)"
 
-    config_vars = FABulousTargetedRepair.config_vars + [
-        v
-        for v in GlobalRouting.config_vars
-        if v.name not in {w.name for w in FABulousTargetedRepair.config_vars}
-    ]
+    config_vars = (
+        FABulousTargetedRepair.config_vars
+        + [
+            v
+            for v in GlobalRouting.config_vars
+            if v.name not in {w.name for w in FABulousTargetedRepair.config_vars}
+        ]
+        + [
+            Variable(
+                "FABULOUS_TARGETED_REPAIR_GRT_SLEW_LIMIT",
+                Optional[Decimal],  # noqa: UP045 librelane issue
+                "Driver slew above which a net is repaired after global routing. "
+                "Unset: `FABULOUS_TARGETED_REPAIR_SLEW_LIMIT`. The global-route "
+                "estimate is closer to the routed slew than the placement estimate, "
+                "so it can be set higher.",
+                default=None,
+                units="ns",
+            ),
+        ]
+    )
 
     def prepare_env(self, env: dict, state: object) -> dict:
-        """Select the global-route parasitics in the shared script."""
+        """Select the global-route parasitics and slew limit in the shared script."""
         env = super().prepare_env(env, state)
         env["FABULOUS_TARGETED_REPAIR_AFTER_GRT"] = "1"
+        if self.config["FABULOUS_TARGETED_REPAIR_GRT_SLEW_LIMIT"] is not None:
+            env["FABULOUS_TARGETED_REPAIR_SLEW_LIMIT"] = str(
+                self.config["FABULOUS_TARGETED_REPAIR_GRT_SLEW_LIMIT"]
+            )
         return env
 
 

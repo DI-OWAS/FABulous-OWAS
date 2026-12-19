@@ -22,6 +22,7 @@ _SETTINGS = {
     "FABULOUS_TARGETED_REPAIR_BUFFER": "buf_4/A/X",
     "FABULOUS_TARGETED_REPAIR_SKIP_CELLS": ["latch", "buf_*"],
     "FABULOUS_TARGETED_REPAIR_SLEW_LIMIT": None,
+    "FABULOUS_TARGETED_REPAIR_GRT_SLEW_LIMIT": None,
     "FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX": None,
     "FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN": False,
 }
@@ -100,6 +101,29 @@ def test_post_grt_selects_global_route_parasitics(
     env = step.prepare_env({}, mock_state)
     assert env["FABULOUS_TARGETED_REPAIR_AFTER_GRT"] == "1"
     assert env["FABULOUS_TARGETED_REPAIR_MAX_FANOUT"] == "10"
+
+
+@pytest.mark.parametrize(
+    ("grt_limit", "expected"), [(None, "0.35"), (Decimal("0.5"), "0.5")]
+)
+def test_post_grt_slew_limit(
+    mock_config: Config,
+    mock_state: State,
+    mocker: MockerFixture,
+    grt_limit: Decimal | None,
+    expected: str,
+) -> None:
+    """The post-GRT limit replaces the placed limit only when it is set."""
+    mocker.patch("librelane.steps.openroad.OpenROADStep.prepare_env", return_value={})
+    settings = {
+        **_SETTINGS,
+        "FABULOUS_TARGETED_REPAIR_SLEW_LIMIT": Decimal("0.35"),
+        "FABULOUS_TARGETED_REPAIR_GRT_SLEW_LIMIT": grt_limit,
+    }
+    step = FABulousTargetedRepairPostGRT(mock_config.copy(**settings), mock_state)
+    step.config = mock_config.copy(**settings)
+    env = step.prepare_env({}, mock_state)
+    assert env["FABULOUS_TARGETED_REPAIR_SLEW_LIMIT"] == expected
 
 
 def test_tile_loop_declares_post_grt_variables() -> None:
