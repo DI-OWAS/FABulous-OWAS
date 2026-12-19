@@ -53,7 +53,7 @@ def filter_pin_tracks_by_stride_and_distance(
     track to enforce the segment's `min_distance`, then insert extra
     tracks where consecutive filtered tracks fall further apart than the
     segment's `max_distance`.  Segments whose filtered track count is
-    smaller than `actual_pin_count` are flagged in the returned
+    smaller than `slot_count` are flagged in the returned
     `track_errors` list for the caller to surface.
 
     Parameters
@@ -150,7 +150,7 @@ def filter_pin_tracks_by_stride_and_distance(
                         last_global_idx = global_track_idx
                 filtered = enforced
 
-            needed = segment.actual_pin_count
+            needed = segment.slot_count
             if needed > len(filtered):
                 track_errors.append(
                     {
@@ -357,6 +357,11 @@ class SegmentInfo:
     def actual_pin_count(self) -> int:
         """Return the number of concrete pins in this segment."""
         return sum(1 for entry in self.pin_entries if not isinstance(entry, int))
+
+    @property
+    def slot_count(self) -> int:
+        """Return the tracks this segment needs: its pins plus its virtual slots."""
+        return sum(entry if isinstance(entry, int) else 1 for entry in self.pin_entries)
 
 
 @dataclass
@@ -758,7 +763,8 @@ class PinPlacementPlan:
         if available_tracks < 0:
             available_tracks = 0
 
-        counts = [segment.actual_pin_count for segment in segments]
+        # Virtual slots count, so a spacer keeps the share of the pin it replaces.
+        counts = [segment.slot_count for segment in segments]
         total = sum(counts)
 
         if total == 0:

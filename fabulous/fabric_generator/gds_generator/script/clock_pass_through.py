@@ -77,6 +77,23 @@ def _feed_through_chain(block, out_port):  # noqa: ANN001, ANN202
     return chain
 
 
+def _matching_outputs(block, output_globs: tuple[str, ...]) -> list[str]:  # noqa: ANN001
+    """Return the sorted output ports matching any glob; every glob must match one."""
+    outs = [
+        bt.getName()
+        for bt in block.getBTerms()
+        if bt.getIoType() == "OUTPUT"
+        and any(fnmatch.fnmatch(bt.getName(), g) for g in output_globs)
+    ]
+    # a glob aimed at a tile without UserCLKo (UserCLKoAtExitEdge) is a stale config
+    unmatched = [
+        g for g in output_globs if not any(fnmatch.fnmatch(o, g) for o in outs)
+    ]
+    if unmatched:
+        raise SystemExit(f"clock_pass_through: no output port matches {unmatched}")
+    return sorted(outs)
+
+
 @click.option(
     "--pattern",
     "patterns",
@@ -108,17 +125,7 @@ def main(
         raise SystemExit("clock_pass_through: give either --pattern or --outputs")
     chains = {}  # output port -> its pass buffers, output end first
     if output_globs:
-        outs = [
-            bt.getName()
-            for bt in block.getBTerms()
-            if bt.getIoType() == "OUTPUT"
-            and any(fnmatch.fnmatch(bt.getName(), g) for g in output_globs)
-        ]
-        if not outs:
-            raise SystemExit(
-                f"clock_pass_through: no output port matches {list(output_globs)}"
-            )
-        for port in sorted(outs):
+        for port in _matching_outputs(block, output_globs):
             chains[port] = _feed_through_chain(block, port)
         insts = [i for chain in chains.values() for i in chain]
     else:

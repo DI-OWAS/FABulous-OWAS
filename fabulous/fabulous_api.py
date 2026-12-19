@@ -73,7 +73,10 @@ from fabulous.fabric_generator.gen_fabric.gen_configmem import (
     generate_super_tile_config_mem,
     generateConfigMem,
 )
-from fabulous.fabric_generator.gen_fabric.gen_fabric import generateFabric
+from fabulous.fabric_generator.gen_fabric.gen_fabric import (
+    generateFabric,
+    user_clk_out_dropped_tiles,
+)
 from fabulous.fabric_generator.gen_fabric.gen_switchmatrix import (
     gen_super_tile_switch_matrix,
     genTileSwitchMatrix,
@@ -301,6 +304,7 @@ class FABulous_API:
                 disable_user_clk or self.fabric.disableUserCLK,
                 config_bit_mode or self.fabric.configBitMode,
                 frame_strobe_encoding=self.fabric.frame_strobe_encoding,
+                user_clk_out=tile.name not in user_clk_out_dropped_tiles(self.fabric),
             )
         else:
             raise ValueError(f"Tile {tileName} not found")
@@ -349,6 +353,7 @@ class FABulous_API:
                 config_bit_mode or self.fabric.configBitMode,
                 user_clk_side=self.fabric.userCLKSide,
                 frame_strobe_encoding=self.fabric.frame_strobe_encoding,
+                user_clk_out_dropped=user_clk_out_dropped_tiles(self.fabric),
             )
         else:
             raise ValueError(f"SuperTile {tileName} not found")

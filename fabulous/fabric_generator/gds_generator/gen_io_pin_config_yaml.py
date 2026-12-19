@@ -13,6 +13,7 @@ from fabulous.fabric_definition.define import PinSortMode, Side
 from fabulous.fabric_definition.fabric import Fabric
 from fabulous.fabric_definition.supertile import SuperTile
 from fabulous.fabric_definition.tile import Tile
+from fabulous.fabric_generator.gen_fabric.gen_fabric import user_clk_out_dropped_tiles
 
 # The hash of the body as generated tells a user edit (body no longer matches)
 # apart from a fabric change (fresh body no longer matches). It is stored as the
@@ -52,6 +53,7 @@ def _serialize_tile_ports(
     prefix: str = "",
     external_port_side: Side = Side.SOUTH,
     user_clk_side: Side = Side.SOUTH,
+    user_clk_out: bool = True,
 ) -> dict[str, list[dict]]:
     """Serialize a single tile's ports for IO pin placement."""
     port_dict = {
@@ -61,9 +63,13 @@ def _serialize_tile_ports(
         Side.WEST.name: [],
     }
     # UserCLK enters on user_clk_side and UserCLKo leaves on the opposite side.
+    # A dropped UserCLKo leaves a one-slot spacer so every other pin keeps its
+    # position, and the tile still abuts views built with the pin.
     clk_pins = {
         user_clk_side.name: PinOrderConfig()([f"{prefix}UserCLK"]).to_dict(),
-        user_clk_side.opposite.name: PinOrderConfig()([f"{prefix}UserCLKo"]).to_dict(),
+        user_clk_side.opposite.name: PinOrderConfig()(
+            [f"{prefix}UserCLKo" if user_clk_out else 1]
+        ).to_dict(),
     }
 
     for port in tile.getNorthSidePorts():
@@ -128,6 +134,7 @@ def _serialize_supertile_ports(
     prefix: str = "",
     external_port_sides: dict[tuple[int, int], Side] | None = None,
     user_clk_side: Side = Side.SOUTH,
+    user_clk_out_dropped: frozenset[str] = frozenset(),
 ) -> dict[str, dict[str, list[dict]]]:
     """Serialize SuperTile ports, processing only perimeter sides."""
     config_payload: dict[str, dict[str, list[dict]]] = {}
@@ -187,8 +194,11 @@ def _serialize_supertile_ports(
                     PinOrderConfig()([f"{tile_prefix}UserCLK"]).to_dict()
                 )
             elif side == user_clk_side.opposite:
+                user_clk_out = tile.name not in user_clk_out_dropped
                 config_payload[tile_key][side.name].append(
-                    PinOrderConfig()([f"{tile_prefix}UserCLKo"]).to_dict()
+                    PinOrderConfig()(
+                        [f"{tile_prefix}UserCLKo" if user_clk_out else 1]
+                    ).to_dict()
                 )
             if side == Side.NORTH:
                 config_payload[tile_key][side.name].append(
@@ -299,6 +309,9 @@ def generate_IO_pin_order_config(
         yield the same mapping plus that key, as with a leading `---` marker.
     """
     user_clk_side = fabric.userCLKSide if fabric is not None else Side.SOUTH
+    user_clk_out_dropped = (
+        user_clk_out_dropped_tiles(fabric) if fabric is not None else frozenset()
+    )
     if isinstance(tile_or_super_tile, SuperTile):
         sides: dict[tuple[int, int], Side] = {}
         if (fabric is not None) and (
@@ -327,7 +340,7 @@ def generate_IO_pin_order_config(
             }
 
         payload = _serialize_supertile_ports(
-            tile_or_super_tile, prefix, sides, user_clk_side
+            tile_or_super_tile, prefix, sides, user_clk_side, user_clk_out_dropped
         )
     else:
         if fabric is not None and (
@@ -340,7 +353,11 @@ def generate_IO_pin_order_config(
 
         payload = {
             "X0Y0": _serialize_tile_ports(
-                tile_or_super_tile, prefix, side, user_clk_side
+                tile_or_super_tile,
+                prefix,
+                side,
+                user_clk_side,
+                tile_or_super_tile.name not in user_clk_out_dropped,
             ),
         }
 

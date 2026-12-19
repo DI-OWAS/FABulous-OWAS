@@ -109,6 +109,10 @@ class Fabric:
         Whether every UserCLK chain head (a tile without a predecessor on its clock
         entry side) gets its own fabric port `Tile_X{x}Y{y}_UserCLK` instead of all
         heads sharing the single `UserCLK` port. Default False.
+    user_clk_out_at_exit_edge : bool
+        Whether a tile type keeps its UserCLKo port and pass buffer when no
+        instance has a tile on its clock exit side, so that UserCLKo drives
+        nothing. Default True. A type with both kinds of instance always keeps it.
     multiClkDomains : bool
         Whether the fabric uses multiple clock domains. When True, CLK features
         are kept in the bitstream instead of being filtered out.
@@ -158,6 +162,7 @@ class Fabric:
     disableUserCLK: bool = False
     userCLKSide: Side = Side.SOUTH
     user_clk_port_per_chain: bool = False
+    user_clk_out_at_exit_edge: bool = True
     multiClkDomains: bool = False
     includeBorderRows: bool = False
     syncHeaderHex: str = "00AAFF01000000010000000000000000FAB0FAB1"
@@ -555,6 +560,7 @@ class Fabric:
         fabric += f"disableUserCLK: {self.disableUserCLK}\n"
         fabric += f"userCLKSide: {self.userCLKSide}\n"
         fabric += f"user_clk_port_per_chain: {self.user_clk_port_per_chain}\n"
+        fabric += f"user_clk_out_at_exit_edge: {self.user_clk_out_at_exit_edge}\n"
         fabric += f"multiClkDomains: {self.multiClkDomains}\n"
         fabric += f"includeBorderRows: {self.includeBorderRows}\n"
         fabric += f"tileDic: {list(self.tileDic.keys())}\n"
