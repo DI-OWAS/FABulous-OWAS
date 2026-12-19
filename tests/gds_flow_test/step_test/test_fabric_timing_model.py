@@ -1,5 +1,6 @@
 """Tests for the FABulous.FabricTimingModel step helpers and guards."""
 
+import gzip
 import json
 import re
 from decimal import Decimal
@@ -23,6 +24,9 @@ from fabulous.fabric_generator.gds_generator.steps.fabric_timing_model import (
     routed_signal_nets,
     row_order,
     sta_version,
+)
+from fabulous.fabric_generator.gds_generator.steps.registered_pins import (
+    filter_registered_pins,
 )
 
 STA_VERSION = "3.1.0"
@@ -61,6 +65,8 @@ def _step(mocker: MockerFixture, tmp_path: Path, **config: object) -> FabricTimi
         "FABRIC_TIMING_TOP_SPEF": None,
         "FABRIC_TIMING_TILE_RC": "nom",
         "MACROS": {},
+        "FABRIC_TIMING_REGISTERED_PINS": None,
+        "FABRIC_TIMING_REGISTERED_PIN_COUNT": None,
         **config,
     }
     step.toolbox = mocker.MagicMock()
@@ -142,7 +148,9 @@ def test_sta_version_fails_on_missing_or_failing_executable(
     [
         ({"FABRIC_TIMING_STA_VERSION": "2.7.0"}, "expected 2.7.0"),
         ({"FABRIC_TIMING_VIEWS": None}, "Set FABRIC_TIMING_VIEWS"),
-        ({"FABRIC_TIMING_REGISTER": None}, "Set FABRIC_TIMING_REGISTER"),
+        ({"FABRIC_TIMING_REGISTER": None}, "Set FABRIC_TIMING_REGISTER to"),
+        ({"FABRIC_TIMING_REGISTERED_PINS": "R_.*"}, "together"),
+        ({"FABRIC_TIMING_REGISTERED_PIN_COUNT": 1}, "together"),
     ],
 )
 def test_run_rejects_incomplete_config(
@@ -331,3 +339,250 @@ def test_run_publishes_views_a_state_accepts(
 
     State(views_update).validate()
     assert set(views_update[DesignFormat.LIB]) == set(views.values())
+
+
+CLK0 = "Tile_X0Y0_UserCLK"
+CLK1 = "Tile_X0Y1_UserCLK"
+CLOCK_PATTERN = r"Tile_X0Y\d+_UserCLK"
+REGISTERED = r"Tile_X\d+Y\d+_R_\w+"
+REGISTERED_PIN = "Tile_X1Y0_R_O0"
+OTHER_PIN = "Tile_X1Y0_D0"
+
+
+def _timing(clock: str, delay: str) -> str:
+    """Return one Liberty timing group related to `clock`."""
+    return f"""            timing () {{
+                related_pin : "{clock}";
+                timing_type : rising_edge;
+                cell_rise (interface_delay) {{
+                    values ("{delay}");
+                }}
+            }}
+"""
+
+
+def _lib(pins: dict[str, list[str]]) -> str:
+    """Return a Liberty cell with a timing group per listed clock of each pin."""
+    text = "library (eFPGA_interface) {\n    cell (eFPGA) {\n"
+    for pin, clocks in pins.items():
+        text += f'        pin ("{pin}") {{\n            direction : output;\n'
+        for clock in clocks:
+            text += _timing(clock, f"{pin}-{clock}")
+        text += "        }\n"
+    return text + "    }\n}\n"
+
+
+SDC_HEAD = """# minimum clock-to-pin delays
+apply {{inst} {
+    foreach {src pin rise_ns fall_ns} {
+"""
+SDC_TAIL = """
+    } {
+        set_assigned_delay -cell -min -from $src -to $pin $rise_ns
+    }
+}} $FABRIC_INSTANCE
+"""
+RELEASE_LIB = _lib({REGISTERED_PIN: [CLK0, CLK1], OTHER_PIN: [CLK0, CLK1]})
+RELEASE_SDC = (
+    SDC_HEAD
+    + f"        {CLK0} {REGISTERED_PIN} 1.0 1.1    {CLK1} {REGISTERED_PIN} 2.0 2.1\n"
+    + f"        {CLK0} {OTHER_PIN} 3.0 3.1    {CLK1} {OTHER_PIN} 4.0 4.1"
+    + SDC_TAIL
+)
+FILTERED_LIB = _lib({REGISTERED_PIN: [CLK0], OTHER_PIN: [CLK0, CLK1]})
+FILTERED_SDC = (
+    SDC_HEAD
+    + f"        {CLK0} {REGISTERED_PIN} 1.0 1.1\n"
+    + f"        {CLK0} {OTHER_PIN} 3.0 3.1\n"
+    + f"        {CLK1} {OTHER_PIN} 4.0 4.1"
+    + SDC_TAIL
+)
+REGISTER_CLOCKS = {
+    "Tile_X1Y0_R__ff0": CLK0,
+    "Tile_X1Y0_R__ff1": CLK1,
+    "Tile_X1Y0_R__ff2": CLK0,
+    "Tile_X2Y1_L__ff0": CLK1,
+    "Tile_X2Y1_L__ff1": CLK0,
+}
+
+
+def _route(pin: str, ff: str, *instances: str) -> dict:
+    """Return a sampled route from `pin` through `instances` to register `ff`."""
+    return {"pin": pin, "ff": ff, "steps": [{"instance": i} for i in instances]}
+
+
+OWN_ROUTE = _route(REGISTERED_PIN, "Tile_X1Y0_R__ff0", "Tile_X1Y0_R___1_")
+ROUTES = [
+    OWN_ROUTE,
+    _route(REGISTERED_PIN, "Tile_X2Y1_L__ff0", "Tile_X1Y0_R___2_", "Tile_X2Y1_L___3_"),
+    _route(OTHER_PIN, "Tile_X1Y0_R__ff1", "Tile_X1Y0_R___4_"),
+]
+
+
+def _filter(routes: list[dict], expected: int = 1) -> object:
+    """Run the registered-pin filter on the synthetic release."""
+    return filter_registered_pins(
+        RELEASE_LIB,
+        RELEASE_SDC,
+        routes,
+        REGISTER_CLOCKS,
+        re.compile(REGISTERED),
+        re.compile(CLOCK_PATTERN),
+        expected,
+    )
+
+
+def test_registered_pin_keeps_only_its_own_flop_clock() -> None:
+    """A registered pin keeps the in-tile flop clock; other pins keep every clock."""
+    result = _filter(ROUTES)
+    assert result.clocks == {REGISTERED_PIN: CLK0}
+    assert (result.lib, result.sdc) == (FILTERED_LIB, FILTERED_SDC)
+    assert (result.lib_groups_dropped, result.sdc_entries_dropped) == (1, 1)
+
+
+def test_registered_pin_filter_leaves_other_pins_byte_identical() -> None:
+    """The Liberty text of unmatched pins is copied unchanged."""
+    other = RELEASE_LIB[RELEASE_LIB.index(f'pin ("{OTHER_PIN}")') :]
+    assert _filter(ROUTES).lib.endswith(other)
+
+
+@pytest.mark.parametrize(
+    ("routes", "expected", "message"),
+    [
+        (ROUTES[1:], 1, "0 clocks with an in-tile flop route"),
+        (
+            [*ROUTES, _route(REGISTERED_PIN, "Tile_X1Y0_R__ff1", "Tile_X1Y0_R___5_")],
+            1,
+            "2 clocks with an in-tile flop route",
+        ),
+        (
+            [*ROUTES, _route(REGISTERED_PIN, "Tile_X2Y1_L__ff1", "Tile_X2Y1_L___6_")],
+            1,
+            f"leaving the tile shares the in-tile flop clock {CLK0}",
+        ),
+        (
+            [
+                *ROUTES,
+                _route(REGISTERED_PIN, "Tile_X1Y0_R__ff2", "Tile_X1Y00_R___7_"),
+            ],
+            1,
+            f"leaving the tile shares the in-tile flop clock {CLK0}",
+        ),
+        (ROUTES, 2, "1 registered pins with routes, expected 2"),
+    ],
+)
+def test_registered_pin_filter_rejects_ambiguous_flops(
+    routes: list[dict], expected: int, message: str
+) -> None:
+    """No, two or a shared in-tile flop clock, or a count mismatch stop the filter."""
+    with pytest.raises(ValueError, match=message):
+        _filter(routes, expected)
+
+
+def _release_step(
+    mocker: MockerFixture, tmp_path: Path, **config: object
+) -> FabricTimingModel:
+    """Return a step whose `fabric_timing` run writes the synthetic release."""
+    step = _step(
+        mocker,
+        tmp_path,
+        FABRIC_TIMING_JOBS=1,
+        FABRIC_TIMING_CLOCK_PATTERN=CLOCK_PATTERN,
+        DESIGN_NAME="eFPGA",
+        **config,
+    )
+    step.step_dir = str(tmp_path)
+    mocker.patch.object(FabricTimingModel, "tile_views", return_value={})
+    mocker.patch.object(FabricTimingModel, "_libraries", return_value=[])
+    mocker.patch.object(
+        FabricTimingModel,
+        "_discover",
+        return_value={
+            "clocks": [CLK0, CLK1],
+            "static": [],
+            "forwarded": {},
+            "registers": len(REGISTER_CLOCKS),
+            "deviations": [],
+        },
+    )
+    mocker.patch.object(FabricTimingModel, "build_project", return_value={})
+
+    def release(cmd: list, **_kwargs: object) -> None:
+        out = Path(cmd[cmd.index("-o") + 1])
+        (out / "typ").mkdir(parents=True)
+        (out / "typ" / "eFPGA_interface.lib").write_text(RELEASE_LIB)
+        (out / "typ" / "eFPGA_interface.sdc").write_text(RELEASE_SDC)
+        reports = out / "reports" / "typ"
+        reports.mkdir(parents=True)
+        with gzip.open(reports / "route_paths.json.gz", "wt") as fp:
+            json.dump(ROUTES, fp)
+        with gzip.open(reports / "selection.json.gz", "wt") as fp:
+            json.dump({"register_clocks": REGISTER_CLOCKS}, fp)
+
+    step.run_subprocess = release
+    return step
+
+
+def test_run_without_registered_pins_publishes_the_release(
+    mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """Without the option the published views are the release views."""
+    step = _release_step(mocker, tmp_path)
+    views_update, metrics = step.run(State(_state(tmp_path, "NETS 0 ;\nEND NETS\n")))
+
+    corner = "nom_typ_1p20V_25C"
+    lib = Path(views_update[DesignFormat.LIB][corner])
+    sdc = Path(views_update[DesignFormat.factory.get("fabric_timing_sdc")][corner])
+    assert (lib.read_text(), sdc.read_text()) == (RELEASE_LIB, RELEASE_SDC)
+    assert not list(tmp_path.glob("*.unfiltered.*"))
+    assert not [m for m in metrics if "registered" in m]
+
+
+def test_run_with_registered_pins_publishes_the_filtered_model(
+    mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """The option publishes the filtered views and keeps the release views."""
+    step = _release_step(
+        mocker,
+        tmp_path,
+        FABRIC_TIMING_REGISTERED_PINS=REGISTERED,
+        FABRIC_TIMING_REGISTERED_PIN_COUNT=1,
+    )
+    views_update, metrics = step.run(State(_state(tmp_path, "NETS 0 ;\nEND NETS\n")))
+
+    State(views_update).validate()
+    corner = "nom_typ_1p20V_25C"
+    lib = Path(views_update[DesignFormat.LIB][corner])
+    sdc = Path(views_update[DesignFormat.factory.get("fabric_timing_sdc")][corner])
+    assert (lib.name, sdc.name) == (
+        f"eFPGA_interface__{corner}.lib",
+        f"eFPGA_interface__{corner}.sdc",
+    )
+    assert (lib.read_text(), sdc.read_text()) == (FILTERED_LIB, FILTERED_SDC)
+    stem = tmp_path / f"eFPGA_interface__{corner}"
+    assert Path(f"{stem}.unfiltered.lib").read_text() == RELEASE_LIB
+    assert Path(f"{stem}.unfiltered.sdc").read_text() == RELEASE_SDC
+    assert json.loads(Path(f"{stem}.registered_clocks.json").read_text()) == {
+        REGISTERED_PIN: CLK0
+    }
+    assert metrics[f"fabric_timing__registered_pins__corner:{corner}"] == 1
+    assert (
+        metrics[f"fabric_timing__registered_lib_groups_dropped__corner:{corner}"] == 1
+    )
+    assert (
+        metrics[f"fabric_timing__registered_sdc_entries_dropped__corner:{corner}"] == 1
+    )
+
+
+def test_run_stops_on_a_registered_pin_count_mismatch(
+    mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """A filter check failure stops the step and names the corner."""
+    step = _release_step(
+        mocker,
+        tmp_path,
+        FABRIC_TIMING_REGISTERED_PINS=REGISTERED,
+        FABRIC_TIMING_REGISTERED_PIN_COUNT=2,
+    )
+    with pytest.raises(StepError, match="nom_typ_1p20V_25C: 1 registered pins"):
+        step.run(State(_state(tmp_path, "NETS 0 ;\nEND NETS\n")))

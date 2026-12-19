@@ -11,6 +11,7 @@ extraction), so its wires are modelled as ideal. That is only exact while the
 top has no routed signal nets: a routed top requires `FABRIC_TIMING_TOP_SPEF`.
 """
 
+import gzip
 import json
 import re
 import shutil
@@ -34,6 +35,10 @@ from librelane.logging.logger import info, warn
 from librelane.state.design_format import DesignFormat
 from librelane.state.state import State
 from librelane.steps.step import MetricsUpdate, Step, StepError, ViewsUpdate
+
+from fabulous.fabric_generator.gds_generator.steps.registered_pins import (
+    filter_registered_pins,
+)
 
 # Flat cell names of the assembled fabric are `<tile instance>__<cell>`.
 TILE_SEPARATOR = "__"
@@ -179,6 +184,10 @@ class FabricTimingModel(Step):
     SDC (`fabric_timing_sdc`). The complete release (manifest, reports,
     readback) stays in the step directory.
 
+    With `FABRIC_TIMING_REGISTERED_PINS` set, every matching pin keeps only
+    the clock of the flop in its own tile in the published views; the release
+    views stay in the step directory as `*.unfiltered.lib` / `*.unfiltered.sdc`.
+
     Notes
     -----
     Metrics:
@@ -189,6 +198,12 @@ class FabricTimingModel(Step):
         fabric_timing__endpoint_deviations : int
             Clock domains that added their own register tile types to the
             endpoint selection.
+        fabric_timing__registered_pins__corner:<corner> : int
+            Registered pins kept on their own flop clock (filter only).
+        fabric_timing__registered_lib_groups_dropped__corner:<corner> : int
+            Liberty timing groups of registered pins dropped (filter only).
+        fabric_timing__registered_sdc_entries_dropped__corner:<corner> : int
+            Minimum-delay SDC entries of registered pins dropped (filter only).
     """
 
     id = "FABulous.FabricTimingModel"
@@ -328,6 +343,21 @@ class FabricTimingModel(Step):
             "FABRIC_TIMING_TOP_SPEF",
             ConfigPath | None,
             "SPEF of the stitched top. Required when the top has routed signal nets.",
+            default=None,
+        ),
+        Variable(
+            "FABRIC_TIMING_REGISTERED_PINS",
+            str | None,
+            "Regular expression (full match) for boundary pins whose only path is "
+            "the flop in their own `Tile_X<x>Y<y>`: the published model keeps only "
+            "that flop's clock for them. Unset: no filter.",
+            default=None,
+        ),
+        Variable(
+            "FABRIC_TIMING_REGISTERED_PIN_COUNT",
+            int | None,
+            "Number of pins `FABRIC_TIMING_REGISTERED_PINS` must match. Required "
+            "with the pattern.",
             default=None,
         ),
         Variable(
@@ -626,6 +656,14 @@ class FabricTimingModel(Step):
             raise StepError("Set FABRIC_TIMING_VIEWS (model view -> STA corner).")
         if self.config["FABRIC_TIMING_REGISTER"] is None:
             raise StepError("Set FABRIC_TIMING_REGISTER to the fabric register cell.")
+        registered = self.config["FABRIC_TIMING_REGISTERED_PINS"]
+        registered_count = self.config["FABRIC_TIMING_REGISTERED_PIN_COUNT"]
+        if (registered is None) != (registered_count is None):
+            raise StepError(
+                "Set FABRIC_TIMING_REGISTERED_PINS and "
+                "FABRIC_TIMING_REGISTERED_PIN_COUNT together."
+            )
+        registered_pins = None if registered is None else re.compile(registered)
 
         netlist = Path(state_in[DesignFormat.NETLIST])
         routed = routed_signal_nets(Path(state_in[DesignFormat.DEF]))
@@ -666,21 +704,108 @@ class FabricTimingModel(Step):
 
         top = self.config["DESIGN_NAME"]
         libs, sdcs = {}, {}
-        for view, corner in views.items():
-            for ext, target in (("lib", libs), ("sdc", sdcs)):
-                source = release / view / f"{top}_interface.{ext}"
-                if not source.is_file():
-                    raise StepError(f"fabric_timing wrote no {source}.")
-                published = Path(self.step_dir) / f"{top}_interface__{corner}.{ext}"
-                shutil.copyfile(source, published)
-                target[corner] = ConfigPath(published)  # State accepts only this Path
-        views_update = {
-            DesignFormat.LIB: libs,
-            DesignFormat.factory.get("fabric_timing_sdc"): sdcs,
-        }
         metrics = {
             "fabric_timing__routed_top_nets": routed,
             "fabric_timing__clock_domains": len(interface["clocks"]),
             "fabric_timing__endpoint_deviations": len(interface["deviations"]),
         }
+        for view, corner in views.items():
+            stem = Path(self.step_dir) / f"{top}_interface__{corner}"
+            for ext, target in (("lib", libs), ("sdc", sdcs)):
+                source = release / view / f"{top}_interface.{ext}"
+                if not source.is_file():
+                    raise StepError(f"fabric_timing wrote no {source}.")
+                published = Path(f"{stem}.{ext}")
+                if registered_pins is not None:
+                    published = Path(f"{stem}.unfiltered.{ext}")
+                shutil.copyfile(source, published)
+                target[corner] = ConfigPath(published)  # State accepts only this Path
+            if registered_pins is not None:
+                metrics |= self._filter_registered(
+                    release / "reports" / view,
+                    stem,
+                    corner,
+                    registered_pins,
+                    registered_count,
+                )
+                libs[corner] = ConfigPath(Path(f"{stem}.lib"))
+                sdcs[corner] = ConfigPath(Path(f"{stem}.sdc"))
+        views_update = {
+            DesignFormat.LIB: libs,
+            DesignFormat.factory.get("fabric_timing_sdc"): sdcs,
+        }
         return views_update, metrics
+
+    def _filter_registered(
+        self,
+        reports: Path,
+        stem: Path,
+        corner: str,
+        pins: re.Pattern[str],
+        expected: int,
+    ) -> dict[str, int]:
+        """Write the registered-pin filtered lib and SDC of one view.
+
+        Parameters
+        ----------
+        reports : Path
+            Release reports of the view (`route_paths.json.gz`,
+            `selection.json.gz`).
+        stem : Path
+            Published file stem; `<stem>.unfiltered.{lib,sdc}` must exist.
+        corner : str
+            STA corner of the view.
+        pins : re.Pattern[str]
+            Registered pins (full match).
+        expected : int
+            Number of registered pins.
+
+        Returns
+        -------
+        dict[str, int]
+            Per-corner filter metrics.
+
+        Raises
+        ------
+        StepError
+            If a report is missing or a filter check fails.
+        """
+        reports_in = {}
+        for name in ("route_paths", "selection"):
+            report = reports / f"{name}.json.gz"
+            if not report.is_file():
+                raise StepError(f"fabric_timing wrote no {report}.")
+            with gzip.open(report, "rt") as fp:
+                reports_in[name] = json.load(fp)
+        try:
+            result = filter_registered_pins(
+                Path(f"{stem}.unfiltered.lib").read_text(),
+                Path(f"{stem}.unfiltered.sdc").read_text(),
+                reports_in["route_paths"],
+                reports_in["selection"]["register_clocks"],
+                pins,
+                re.compile(self.config["FABRIC_TIMING_CLOCK_PATTERN"]),
+                expected,
+            )
+        except ValueError as error:
+            raise StepError(f"Registered pins of {corner}: {error}") from error
+        Path(f"{stem}.lib").write_text(result.lib)
+        Path(f"{stem}.sdc").write_text(result.sdc)
+        Path(f"{stem}.registered_clocks.json").write_text(
+            json.dumps(result.clocks, indent=1) + "\n"
+        )
+        info(
+            f"{corner}: {len(result.clocks)} registered pins kept on their flop "
+            f"clock, {result.lib_groups_dropped} lib timing groups and "
+            f"{result.sdc_entries_dropped} SDC entries dropped."
+        )
+        suffix = f"__corner:{corner}"
+        return {
+            f"fabric_timing__registered_pins{suffix}": len(result.clocks),
+            f"fabric_timing__registered_lib_groups_dropped{suffix}": (
+                result.lib_groups_dropped
+            ),
+            f"fabric_timing__registered_sdc_entries_dropped{suffix}": (
+                result.sdc_entries_dropped
+            ),
+        }
