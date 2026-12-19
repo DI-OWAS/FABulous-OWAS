@@ -5,6 +5,7 @@ generation, bitstream creation, simulation execution, and GUI commands.
 """
 
 import os
+import pickle
 import tkinter as tk
 from decimal import Decimal
 from pathlib import Path
@@ -14,6 +15,7 @@ from librelane.state.state import State
 from pytest_mock import MockerFixture
 
 from fabulous.custom_exception import CommandError
+from fabulous.fabric_generator.gds_generator.configmem_rounds import RUN_RECORD_NAME
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import OptMode
 from fabulous.fabric_generator.parser.parse_switchmatrix import parseList
 from fabulous.fabulous_repl.cmd_macro import _resolve_directional_fix
@@ -860,6 +862,59 @@ class TestGenMacroResume:
         for call in api_mock.call_args_list:
             assert {k: call.kwargs[k] for k in expected} == expected
 
+    def test_stitch_gets_the_shared_tile_config(
+        self, cli: FABulousREPL, mocker: MockerFixture
+    ) -> None:
+        api_mock = self._patch(cli, mocker, "fabric_stitching")
+
+        run_cmd(cli, "gen_macro stitch")
+
+        assert cli.exit_code == 0
+        assert api_mock.call_args.kwargs["tile_base_config_path"] == (
+            cli.projectDir / "Tile" / "include" / "gds_config.yaml"
+        )
+
+    def test_stitch_regenerates_the_bitstream_spec(
+        self, cli: FABulousREPL, mocker: MockerFixture
+    ) -> None:
+        self._patch(cli, mocker, "fabric_stitching")
+        spec_bin = cli.projectDir / ".FABulous" / "bitStreamSpec.bin"
+        spec_bin.unlink(missing_ok=True)
+
+        run_cmd(cli, "gen_macro stitch")
+
+        assert cli.exit_code == 0
+        assert "ConfigMemSha256" in pickle.loads(spec_bin.read_bytes())
+
+    def test_tile_configmem_remap_reads_the_tile_build_config(
+        self, cli: FABulousREPL, mocker: MockerFixture
+    ) -> None:
+        flow = mocker.MagicMock(config={"FABULOUS_CONFIGMEM_REMAP": True})
+        flow_cls = mocker.MagicMock(return_value=flow)
+        mocker.patch.object(
+            type(cli.fabulousAPI),
+            "tile_flow_cls",
+            new_callable=mocker.PropertyMock,
+            return_value=flow_cls,
+        )
+        base = cli.projectDir / "Tile" / "include" / "gds_config.yaml"
+        tile = cli.fabulousAPI.fabric.getTileByName(TILE)
+
+        assert cli.fabulousAPI.tile_configmem_remap(tile, "pdk", cli.projectDir, base)
+
+        kwargs = flow_cls.call_args.kwargs
+        assert kwargs["base_config_path"] == base
+        assert kwargs["override_config_path"] == (
+            cli.projectDir / "Tile" / TILE / "gds_config.yaml"
+        )
+        assert (
+            kwargs["design_dir"] == cli.projectDir / "Tile" / TILE / "macro" / "no_opt"
+        )
+        pin_order = flow_cls.call_args.args[1]
+        assert pin_order.name == "io_pin_order.yaml"
+        assert not pin_order.parent.exists()
+        assert not (cli.projectDir / "Tile" / TILE / "io_pin_order.yaml").exists()
+
     def test_tile_flow_forks_the_selected_run(
         self, cli: FABulousREPL, mocker: MockerFixture, tmp_path: Path
     ) -> None:
@@ -878,13 +933,21 @@ class TestGenMacroResume:
             return_value=mocker.MagicMock(return_value=flow),
         )
 
+        # the fixture project holds the tile's ConfigMem csv but not its generated HDL
+        tile_dir = cli.projectDir / "Tile" / TILE
+        (tile_dir / f"{TILE}_ConfigMem.v").write_text(
+            f"module {TILE}_ConfigMem;\nendmodule\n", encoding="utf-8", newline="\n"
+        )
+
         run_cmd(cli, f"gen_macro tile {TILE} --from OpenROAD.Floorplan --last-run")
 
         assert cli.exit_code == 0
         flow.start.assert_called_once()
         assert flow.start.call_args.kwargs["frm"] == "OpenROAD.Floorplan"
         assert flow.start.call_args.kwargs["with_initial_state"].metrics["x"] == 1
-        assert "tag" not in flow.start.call_args.kwargs
+        fork_tag = flow.start.call_args.kwargs["tag"]
+        assert fork_tag != "RUN_A"
+        assert (tmp_path / "runs" / fork_tag / RUN_RECORD_NAME).is_file()
 
     @pytest.mark.parametrize(
         ("command", "own_step", "other_flow_step"),

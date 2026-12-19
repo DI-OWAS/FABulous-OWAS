@@ -1,0 +1,777 @@
+"""OpenDB script: multi-cut via arrays and wider metal on routed clock nets.
+
+Fishbone clock: the row driver in the west IO tile drives its whole row through one via
+stack from the buffer output pin up to the TopMetal1 strip. The router builds that stack
+from the PDK's single-cut vias at minimum width, so every cut and the short wires
+between them carry the full row current. This script replaces each via of the selected
+nets with a block via of the PDK's via generation rule for that cut layer (`--cuts` cuts
+in a column, the enclosures of the rule). On the `--widen` layers it patches the nets'
+wires (RECT on the net's own regular wiring, so the stream-outs see them) to the width
+of the widest array pad on that layer. On the `--sweep` layers each wire segment is
+drawn as the array pad swept along it: a jog across a column is as wide as the column
+is long, so it carries the current of all cuts.
+
+A via on a pin (the buffer output) moves to the nearest spot where the array's pad lies
+inside one of the pin's shapes (the router's track point may be off a finger's centre),
+with a short wire on the upper layer back to the router's point. The router's min-area
+patches at a replaced via are dropped (the pad meets the area rule); the decoder cannot
+return patch geometry to Python, so a patch anywhere else stops the script. A pad
+narrower than its layer's minimum width is patched to that width, and a gap below the
+layer's spacing between a pad and another pad or wire of the net is filled.
+
+The wires are written FIXED, so the detailed router neither rips them up nor repairs
+around them: it takes a net's wire type from the first path of its wire (as for the
+clock strips, clock_strip.tcl), not from the net. The nets are also tagged like the
+clock strips, so drt_routing_layers.tcl keeps their wires through the antenna repairs.
+
+Run after FABulous.ClockFirstRouting, which routes these nets.
+"""
+
+from collections import Counter
+from dataclasses import dataclass
+from typing import NamedTuple
+
+import click
+import odb
+from librelane.logging.logger import info
+from librelane.scripts.odbpy.reader import click_odb
+
+from fabulous.fabric_generator.gds_generator.script.odb_protocol import OdbReaderLike
+
+# read by drt_routing_layers.tcl
+FIXED_TAG = "fabulous_clock_strip"
+# wire type of every rewritten path (the detailed router reads the first one)
+FIXED_WIRE = "FIXED"
+# fewer cuts would not be an array
+MIN_CUTS = 2
+# x and y sign of the unrotated orientations (dbTransform.apply rejects Python Rects)
+MIRROR = {"R0": (1, 1), "MX": (1, -1), "MY": (-1, 1), "R180": (-1, -1)}
+
+Point = tuple[int, int]
+Box = tuple[int, int, int, int]
+
+
+class PathOp(NamedTuple):
+    """Start of a wire path on a layer."""
+
+    layer: str
+
+
+class PointOp(NamedTuple):
+    """A path point, with its extension when the router set one."""
+
+    x: int
+    y: int
+    ext: int | None
+
+
+class ViaOp(NamedTuple):
+    """A tech via at the last point."""
+
+    name: str
+    bottom: str
+    top: str
+
+
+class RectOp(NamedTuple):
+    """A patch at the last point (geometry not readable from Python)."""
+
+
+class TermOp(NamedTuple):
+    """An ITerm or BTerm connection of the path."""
+
+    term: object
+
+
+WireOp = PathOp | PointOp | ViaOp | RectOp | TermOp
+
+
+class LayerRule(NamedTuple):
+    """Minimum width and minimum spacing of a metal layer (DBU)."""
+
+    width: int
+    spacing: int
+
+
+@dataclass(frozen=True)
+class ViaArray:
+    """A column of cuts from a via generation rule (all lengths in DBU)."""
+
+    rule_name: str
+    bottom: str
+    cut: str
+    top: str
+    cut_w: int
+    cut_h: int
+    pitch: int
+    enc_bottom: tuple[int, int]
+    enc_top: tuple[int, int]
+    cuts: int
+
+    @property
+    def name(self) -> str:
+        """Block via name, one per rule and cut count."""
+        return f"fabulous_{self.rule_name}_{self.cuts}x1"
+
+    def pad_half(self, layer: str) -> Point:
+        """Half width and half height of the array's pad on a layer.
+
+        Parameters
+        ----------
+        layer : str
+            The array's bottom or top layer.
+
+        Returns
+        -------
+        Point
+            Half width and half height in DBU.
+        """
+        enc_x, enc_y = self.enc_bottom if layer == self.bottom else self.enc_top
+        span = (self.cuts - 1) * self.pitch + self.cut_h
+        return self.cut_w // 2 + enc_x, span // 2 + enc_y
+
+
+def column_enclosure(overhangs: tuple[int, int]) -> tuple[int, int]:
+    """Enclosure (x, y) of a cut column: the larger overhang caps the column ends.
+
+    Parameters
+    ----------
+    overhangs : tuple[int, int]
+        The rule's two overhangs, either way round.
+
+    Returns
+    -------
+    tuple[int, int]
+        Enclosure across (x) and along (y) the column.
+    """
+    return min(overhangs), max(overhangs)
+
+
+def centre_in_pin(p: Point, half: Point, pin: Box) -> Point:
+    """Nearest point to `p` where a pad of half size `half` lies inside `pin`.
+
+    Parameters
+    ----------
+    p : Point
+        The router's via point.
+    half : Point
+        Half width and half height of the pad.
+    pin : Box
+        The pin shape.
+
+    Returns
+    -------
+    Point
+        The array centre.
+
+    Raises
+    ------
+    SystemExit
+        If the pad is larger than the pin shape.
+    """
+    hx, hy = half
+    x0, y0, x1, y1 = pin
+    if x1 - x0 < 2 * hx or y1 - y0 < 2 * hy:
+        raise SystemExit(
+            f"clock_via_array: pad {2 * hx}x{2 * hy} at {p} does not fit in pin "
+            f"shape {pin}"
+        )
+    return min(max(p[0], x0 + hx), x1 - hx), min(max(p[1], y0 + hy), y1 - hy)
+
+
+def nearest_centre(p: Point, half: Point, shapes: list[Box]) -> Point:
+    """Array centre nearest to `p` with the pad inside one of the pin `shapes`.
+
+    Parameters
+    ----------
+    p : Point
+        The router's via point.
+    half : Point
+        Half width and half height of the pad.
+    shapes : list[Box]
+        The pin's shapes on the pad's layer.
+
+    Returns
+    -------
+    Point
+        The array centre.
+
+    Raises
+    ------
+    SystemExit
+        If the pad fits in none of the shapes.
+    """
+    hx, hy = half
+    fits = [
+        centre_in_pin(p, half, s)
+        for s in shapes
+        if s[2] - s[0] >= 2 * hx and s[3] - s[1] >= 2 * hy
+    ]
+    if not fits:
+        raise SystemExit(
+            f"clock_via_array: pad {2 * hx}x{2 * hy} at {p} fits in no pin shape "
+            f"{shapes}"
+        )
+    return min(fits, key=lambda c: abs(c[0] - p[0]) + abs(c[1] - p[1]))
+
+
+def jog(a: Point, b: Point) -> list[Point]:
+    """Manhattan points from `a` to `b` (`a` excluded): x first, then y.
+
+    Parameters
+    ----------
+    a : Point
+        Start.
+    b : Point
+        End.
+
+    Returns
+    -------
+    list[Point]
+        One point for a straight step, two for an L.
+    """
+    if a[0] != b[0] and a[1] != b[1]:
+        return [(b[0], a[1]), b]
+    return [b]
+
+
+def widen(p0: Point, p1: Point, half: int) -> Box:
+    """Patch around the segment `p0`-`p1`, `half` on every side, relative to `p1`.
+
+    Parameters
+    ----------
+    p0 : Point
+        Segment start.
+    p1 : Point
+        Segment end, the encoder's current point.
+    half : int
+        Half the wire width.
+
+    Returns
+    -------
+    Box
+        Deltas for `dbWireEncoder.addRect`.
+    """
+    x0, x1 = sorted((p0[0], p1[0]))
+    y0, y1 = sorted((p0[1], p1[1]))
+    return (x0 - half - p1[0], y0 - half - p1[1], x1 + half - p1[0], y1 + half - p1[1])
+
+
+def sweep(p0: Point, p1: Point, half: Point) -> Box:
+    """Area a pad of half size `half` covers moving from `p0` to `p1`.
+
+    Parameters
+    ----------
+    p0 : Point
+        Segment start.
+    p1 : Point
+        Segment end.
+    half : Point
+        Half width and half height of the pad.
+
+    Returns
+    -------
+    Box
+        The swept box, absolute.
+    """
+    hx, hy = half
+    return (
+        min(p0[0], p1[0]) - hx,
+        min(p0[1], p1[1]) - hy,
+        max(p0[0], p1[0]) + hx,
+        max(p0[1], p1[1]) + hy,
+    )
+
+
+def notch_fill(a: Box, b: Box, spacing: int) -> Box | None:
+    """Fill between two pads that face each other closer than `spacing`.
+
+    Parameters
+    ----------
+    a : Box
+        One pad.
+    b : Box
+        The other pad on the same layer.
+    spacing : int
+        The layer's minimum spacing.
+
+    Returns
+    -------
+    Box | None
+        The gap between the facing edges, or None if the pads overlap, do not face
+        each other or are far enough apart.
+    """
+    gap_x = max(a[0], b[0]) - min(a[2], b[2])
+    gap_y = max(a[1], b[1]) - min(a[3], b[3])
+    if 0 < gap_x < spacing and gap_y < 0:
+        return min(a[2], b[2]), max(a[1], b[1]), max(a[0], b[0]), min(a[3], b[3])
+    if 0 < gap_y < spacing and gap_x < 0:
+        return max(a[0], b[0]), min(a[3], b[3]), min(a[2], b[2]), max(a[1], b[1])
+    return None
+
+
+def contains(outer: Box, inner: Box) -> bool:
+    """Return whether `inner` lies inside `outer`.
+
+    Parameters
+    ----------
+    outer : Box
+        The covering box.
+    inner : Box
+        The covered box.
+
+    Returns
+    -------
+    bool
+        True if every edge of `inner` is inside or on `outer`.
+    """
+    return (
+        outer[0] <= inner[0]
+        and outer[1] <= inner[1]
+        and inner[2] <= outer[2]
+        and inner[3] <= outer[3]
+    )
+
+
+def via_point(ops: list[WireOp], i: int) -> Point:
+    """Return the point a via at `ops[i]` sits on: the last point before it.
+
+    Parameters
+    ----------
+    ops : list[WireOp]
+        Decoded wire.
+    i : int
+        Index of the via.
+
+    Returns
+    -------
+    Point
+        The via position.
+
+    Raises
+    ------
+    SystemExit
+        If no point precedes the via.
+    """
+    for op in reversed(ops[:i]):
+        if isinstance(op, PointOp):
+            return op.x, op.y
+    raise SystemExit("clock_via_array: via without a point before it")
+
+
+class Rewrite:
+    """Encoder calls that redraw a decoded wire with via arrays and wide segments.
+
+    Parameters
+    ----------
+    arrays : dict[str, ViaArray]
+        Tech via name -> its array.
+    centres : dict[int, Point]
+        Op index of a replaced via -> the array centre.
+    wide_half : dict[str, int]
+        Layer -> half width of the patches on it.
+    rules : dict[str, LayerRule]
+        Layer -> its width and spacing rule, for every layer an array lands on.
+    sweep_half : dict[str, Point] | None
+        Layer -> half size of the pad swept along its segments (no layer if None).
+    """
+
+    def __init__(
+        self,
+        arrays: dict[str, ViaArray],
+        centres: dict[int, Point],
+        wide_half: dict[str, int],
+        rules: dict[str, LayerRule],
+        sweep_half: dict[str, Point] | None = None,
+    ) -> None:
+        self.arrays = arrays
+        self.centres = centres
+        self.wide_half = wide_half
+        self.rules = rules
+        self.sweep_half = sweep_half or {}
+        self.pads: list[tuple[str, Box]] = []
+        self.wires: list[tuple[str, Box]] = []
+        self.calls: list[tuple] = []
+        self.count: Counter[str] = Counter()
+        self.layer: str | None = None
+        self.last: Point | None = None
+
+    def run(self, ops: list[WireOp]) -> list[tuple]:
+        """Translate the ops; paths left with a single point are dropped.
+
+        Parameters
+        ----------
+        ops : list[WireOp]
+            Decoded wire.
+
+        Returns
+        -------
+        list[tuple]
+            Encoder calls: (method, *args), layers and vias by name, every path FIXED.
+
+        Raises
+        ------
+        SystemExit
+            On a patch away from the replaced vias.
+        """
+        spots = set()
+        for i, op in enumerate(ops):
+            if isinstance(op, ViaOp) and op.name in self.arrays:
+                x, y = via_point(ops, i)
+                spots |= {(x, y, op.bottom), (x, y, op.top)}
+        for i, op in enumerate(ops):
+            if isinstance(op, PathOp):
+                self.calls.append(("newPath", op.layer, FIXED_WIRE))
+                self.layer, self.last = op.layer, None
+            elif isinstance(op, PointOp) and op.ext is not None:
+                self.calls.append(("addPointExt", op.x, op.y, op.ext))
+                self.last = (op.x, op.y)
+            elif isinstance(op, PointOp):
+                self._point((op.x, op.y))
+            elif isinstance(op, ViaOp):
+                self._via(i, op)
+            elif isinstance(op, RectOp):
+                if self.last is None or (*self.last, self.layer) not in spots:
+                    raise SystemExit(
+                        f"clock_via_array: patch on {self.layer} at {self.last} is "
+                        "not at a replaced via (patch geometry cannot be read)"
+                    )
+                self.count["patches dropped"] += 1
+            else:
+                self.calls.append(("term", op.term))
+        self._fill_notches()
+        return self._drop_single_points()
+
+    def _point(self, p: Point) -> None:
+        self.calls.append(("addPoint", *p))
+        if self.last is not None and p != self.last and self.layer in self.sweep_half:
+            box = sweep(self.last, p, self.sweep_half[self.layer])
+            self.calls.append(
+                ("addRect", box[0] - p[0], box[1] - p[1], box[2] - p[0], box[3] - p[1])
+            )
+            self.count["segments swept"] += 1
+            self.wires.append((self.layer, box))
+        elif self.last is not None and p != self.last:
+            half = self.rules[self.layer].width // 2
+            if self.layer in self.wide_half:
+                half = self.wide_half[self.layer]
+                self.calls.append(("addRect", *widen(self.last, p, half)))
+                self.count["segments widened"] += 1
+            dx0, dy0, dx1, dy1 = widen(self.last, p, half)
+            self.wires.append(
+                (self.layer, (p[0] + dx0, p[1] + dy0, p[0] + dx1, p[1] + dy1))
+            )
+        self.last = p
+
+    def _via(self, i: int, op: ViaOp) -> None:
+        other = op.top if self.layer == op.bottom else op.bottom
+        if op.name not in self.arrays:
+            self.calls.append(("addTechVia", op.name))
+            self.layer = other
+            return
+        here, centre = self.last, self.centres[i]
+        if here is None:
+            raise SystemExit(
+                f"clock_via_array: via {op.name} without a point before it"
+            )
+        if centre != here:
+            self.count["vias moved into the pin"] += 1
+            if self.calls[-2][0] == "newPath":
+                # the path only leads to the via: start it at the array instead
+                self.calls[-1] = ("addPoint", *centre)
+                self.last = centre
+            else:
+                for q in jog(here, centre):
+                    self._point(q)
+        a = self.arrays[op.name]
+        self._pad(a, self.layer, centre)
+        self.calls.append(("addVia", a.name))
+        self.layer = other
+        self._pad(a, other, centre)
+        self.count["vias"] += 1
+        if centre != here:
+            for q in jog(centre, here):
+                self._point(q)
+
+    def _pad(self, a: ViaArray, layer: str, centre: Point) -> None:
+        # the encoder stands on the array centre: before the via on one layer, after it
+        # on the other
+        hx, hy = a.pad_half(layer)
+        half_min = -(-self.rules[layer].width // 2)
+        nx, ny = max(hx, half_min), max(hy, half_min)
+        if (nx, ny) != (hx, hy):
+            self.calls.append(("addRect", -nx, -ny, nx, ny))
+            self.count["pads raised to min width"] += 1
+        cx, cy = centre
+        self.pads.append((layer, (cx - nx, cy - ny, cx + nx, cy + ny)))
+
+    def _fill_notches(self) -> None:
+        # pad against pad, and pad against the net's wires (the router's wires alone
+        # are already legal); a gap another shape of the net covers is no notch
+        shapes = self.pads + self.wires
+        for i, (layer, a) in enumerate(self.pads):
+            for other, b in self.pads[i + 1 :] + self.wires:
+                gap = (
+                    notch_fill(a, b, self.rules[layer].spacing)
+                    if other == layer
+                    else None
+                )
+                if gap is None or any(
+                    lay == layer and contains(box, gap) for lay, box in shapes
+                ):
+                    continue
+                x0, y0, x1, y1 = gap
+                self.calls += [
+                    ("newPath", layer, FIXED_WIRE),
+                    ("addPoint", x0, y0),
+                    ("addRect", 0, 0, x1 - x0, y1 - y0),
+                ]
+                self.count["notches filled"] += 1
+
+    def _drop_single_points(self) -> list[tuple]:
+        # a path left with one point (it only carried a dropped patch) draws nothing
+        paths: list[list[tuple]] = []
+        for call in self.calls:
+            if call[0] == "newPath" or not paths:
+                paths.append([])
+            paths[-1].append(call)
+        kept = []
+        for path in paths:
+            if [c[0] for c in path] != ["newPath", "addPoint"]:
+                kept += path
+        return kept
+
+
+def _decode(wire) -> list[WireOp]:  # noqa: ANN001
+    dec = odb.dbWireDecoder()
+    dec.begin(wire)
+    ops: list[WireOp] = []
+    while True:
+        op = dec.next()
+        if op == odb.dbWireDecoder.END_DECODE:
+            return ops
+        if op == odb.dbWireDecoder.PATH:
+            ops.append(PathOp(dec.getLayer().getName()))
+        elif op == odb.dbWireDecoder.POINT:
+            x, y = dec.getPoint()
+            ops.append(PointOp(x, y, None))
+        elif op == odb.dbWireDecoder.POINT_EXT:
+            x, y, ext = dec.getPoint_ext()
+            ops.append(PointOp(x, y, ext))
+        elif op == odb.dbWireDecoder.TECH_VIA:
+            v = dec.getTechVia()
+            bottom, top = v.getBottomLayer().getName(), v.getTopLayer().getName()
+            ops.append(ViaOp(v.getName(), bottom, top))
+        elif op == odb.dbWireDecoder.RECT:
+            ops.append(RectOp())
+        elif op == odb.dbWireDecoder.ITERM:
+            ops.append(TermOp(dec.getITerm()))
+        elif op == odb.dbWireDecoder.BTERM:
+            ops.append(TermOp(dec.getBTerm()))
+        else:
+            raise SystemExit(f"clock_via_array: wire opcode {op} not supported")
+
+
+def _arrays(tech, cuts: int) -> dict[str, ViaArray]:  # noqa: ANN001
+    by_cut = {}
+    for rule in tech.getViaGenerateRules():
+        cut, metals = None, []
+        for i in range(rule.getViaLayerRuleCount()):
+            lr = rule.getViaLayerRule(i)
+            if lr.getLayer().getType() == "CUT":
+                cut = lr
+            else:
+                metals.append(lr)
+        if cut is None or len(metals) != 2:
+            continue
+        bottom, top = sorted(metals, key=lambda lr: lr.getLayer().getRoutingLevel())
+        rect = cut.getRect()
+        # the generate rule's SPACING is the cut pitch
+        _, pitch_y = cut.getSpacing()
+        by_cut[cut.getLayer().getName()] = ViaArray(
+            rule_name=rule.getName(),
+            bottom=bottom.getLayer().getName(),
+            cut=cut.getLayer().getName(),
+            top=top.getLayer().getName(),
+            cut_w=rect.dx(),
+            cut_h=rect.dy(),
+            pitch=pitch_y,
+            enc_bottom=column_enclosure(tuple(bottom.getEnclosure())),
+            enc_top=column_enclosure(tuple(top.getEnclosure())),
+            cuts=cuts,
+        )
+    return by_cut
+
+
+def _block_via(block, tech, a: ViaArray):  # noqa: ANN001, ANN202
+    via = block.findVia(a.name)
+    if via is not None:
+        return via
+    p = odb.dbViaParams()
+    p.setBottomLayer(tech.findLayer(a.bottom))
+    p.setCutLayer(tech.findLayer(a.cut))
+    p.setTopLayer(tech.findLayer(a.top))
+    p.setXCutSize(a.cut_w)
+    p.setYCutSize(a.cut_h)
+    # the params want the gap between cuts, not the pitch
+    p.setXCutSpacing(a.pitch - a.cut_w)
+    p.setYCutSpacing(a.pitch - a.cut_h)
+    p.setXBottomEnclosure(a.enc_bottom[0])
+    p.setYBottomEnclosure(a.enc_bottom[1])
+    p.setXTopEnclosure(a.enc_top[0])
+    p.setYTopEnclosure(a.enc_top[1])
+    p.setNumCutRows(a.cuts)
+    p.setNumCutCols(1)
+    via = odb.dbVia.create(block, a.name)
+    via.setViaGenerateRule(tech.findViaGenerateRule(a.rule_name))
+    via.setViaParams(p)
+    return via
+
+
+def _pin_shapes(net, layer: str) -> list[Box]:  # noqa: ANN001
+    shapes = []
+    for it in net.getITerms():
+        inst = it.getInst()
+        if inst.getOrient() not in MIRROR:
+            raise SystemExit(
+                f"clock_via_array: {inst.getName()} is rotated ({inst.getOrient()})"
+            )
+        sx, sy = MIRROR[inst.getOrient()]
+        ox, oy = inst.getOrigin()
+        for mpin in it.getMTerm().getMPins():
+            for g in mpin.getGeometry():
+                if g.getTechLayer() and g.getTechLayer().getName() == layer:
+                    xs = sorted((ox + sx * g.xMin(), ox + sx * g.xMax()))
+                    ys = sorted((oy + sy * g.yMin(), oy + sy * g.yMax()))
+                    shapes.append((xs[0], ys[0], xs[1], ys[1]))
+    return shapes
+
+
+def _encode(net, tech, calls: list[tuple], vias: dict) -> None:  # noqa: ANN001
+    odb.dbWire.destroy(net.getWire())
+    enc = odb.dbWireEncoder()
+    enc.begin(odb.dbWire.create(net))
+    for method, *args in calls:
+        if method == "newPath":
+            enc.newPath(tech.findLayer(args[0]), args[1])
+        elif method in ("addPoint", "addPointExt"):
+            enc.addPoint(*args)
+        elif method == "addRect":
+            enc.addRect(*args)
+        elif method == "addVia":
+            enc.addVia(vias[args[0]])
+        elif method == "addTechVia":
+            enc.addTechVia(tech.findVia(args[0]))
+        elif isinstance(args[0], odb.dbITerm):
+            enc.addITerm(args[0])
+        else:
+            enc.addBTerm(args[0])
+    enc.end()
+
+
+@click.option(
+    "--port",
+    "ports",
+    multiple=True,
+    required=True,
+    help="Port whose net gets the via arrays.",
+)
+@click.option("--cuts", type=int, required=True, help="Cuts per via, in a column.")
+@click.option(
+    "--widen",
+    "wide_layers",
+    multiple=True,
+    help="Layer whose wires of the nets are patched to the widest array pad on it.",
+)
+@click.option(
+    "--sweep",
+    "sweep_layers",
+    multiple=True,
+    help="Layer whose wire segments of the nets are drawn as the largest array pad on "
+    "it swept along them.",
+)
+@click.command()
+@click_odb
+def main(
+    reader: OdbReaderLike,
+    ports: tuple[str, ...],
+    cuts: int,
+    wide_layers: tuple[str, ...],
+    sweep_layers: tuple[str, ...],
+) -> None:
+    """Replace the vias of routed clock nets with multi-cut arrays."""
+    block = reader.block
+    tech = reader.db.getTech()
+    if cuts < MIN_CUTS:
+        raise SystemExit(f"clock_via_array: --cuts {cuts}, at least {MIN_CUTS}")
+    by_cut = _arrays(tech, cuts)
+    wide_half = {}
+    for layer in wide_layers:
+        pads = [
+            a.pad_half(layer)[0] for a in by_cut.values() if layer in (a.bottom, a.top)
+        ]
+        if not pads:
+            raise SystemExit(f"clock_via_array: no via array lands on --widen {layer}")
+        wide_half[layer] = max(pads)
+    sweep_half = {}
+    for layer in sweep_layers:
+        if layer in wide_half:
+            raise SystemExit(f"clock_via_array: {layer} is both --widen and --sweep")
+        halves = [
+            a.pad_half(layer) for a in by_cut.values() if layer in (a.bottom, a.top)
+        ]
+        if not halves:
+            raise SystemExit(f"clock_via_array: no via array lands on --sweep {layer}")
+        sweep_half[layer] = (max(h[0] for h in halves), max(h[1] for h in halves))
+    rules = {}
+    for a in by_cut.values():
+        for layer in (a.bottom, a.top):
+            tl = tech.findLayer(layer)
+            rules[layer] = LayerRule(tl.getWidth(), tl.getSpacing())
+    for port in ports:
+        bterm = block.findBTerm(port)
+        if bterm is None or bterm.getNet() is None:
+            raise SystemExit(f"clock_via_array: port {port} not found")
+        net = bterm.getNet()
+        if net.getWire() is None:
+            raise SystemExit(f"clock_via_array: {net.getName()} is not routed")
+        ops = _decode(net.getWire())
+        arrays, centres = {}, {}
+        for i, op in enumerate(ops):
+            if not isinstance(op, ViaOp):
+                continue
+            cut = next(
+                b.getTechLayer().getName()
+                for b in tech.findVia(op.name).getBoxes()
+                if b.getTechLayer().getType() == "CUT"
+            )
+            if cut not in by_cut:
+                raise SystemExit(
+                    f"clock_via_array: no via generation rule for cut layer {cut}"
+                )
+            a = by_cut[cut]
+            arrays[op.name] = a
+            p = via_point(ops, i)
+            shapes = _pin_shapes(net, a.bottom)
+            on_pin = any(s[0] <= p[0] <= s[2] and s[1] <= p[1] <= s[3] for s in shapes)
+            centres[i] = (
+                nearest_centre(p, a.pad_half(a.bottom), shapes) if on_pin else p
+            )
+        rw = Rewrite(arrays, centres, wide_half, rules, sweep_half)
+        calls = rw.run(ops)
+        vias = {a.name: _block_via(block, tech, a) for a in arrays.values()}
+        _encode(net, tech, calls, vias)
+        prop = odb.dbBoolProperty.find(net, FIXED_TAG)
+        if prop is None:
+            odb.dbBoolProperty.create(net, FIXED_TAG, True)
+        else:
+            prop.setValue(True)
+        info(
+            f"clock_via_array: {net.getName()}: "
+            + ", ".join(f"{k} {v}" for k, v in sorted(rw.count.items()))
+            + f"; arrays {sorted(vias)}; wire FIXED"
+        )
+
+
+if __name__ == "__main__":
+    main()

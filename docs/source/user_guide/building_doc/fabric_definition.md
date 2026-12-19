@@ -227,6 +227,10 @@ It is planned to remove these limitations in future versions of FABulous.
     Only change it if you know what you are doing and verify functional correctness and timing after the change.
     :::
 
+  - `UserCLKPortPerChain`, `[TRUE|FALSE]` (default `FALSE`)
+
+    Give every chain head (a tile with no neighbour on the `UserCLKDirection` entry side) its own fabric input `Tile_X<x>Y<y>_UserCLK` instead of the shared `UserCLK` port, so the clock tree that feeds the chains is built outside the fabric (e.g. by CTS at the next level). The generated top wrapper ties all of them to its `CLK`.
+
   - `PreserveListOrder`, `[TRUE|FALSE]` (default `FALSE`)
 
     When `TRUE`, FABulous preserves the mux input order from each tile's `.list` file: the rightmost listed input becomes `A0`, the next-rightmost `A1`, and so on (MSB-first, matching Verilog/VHDL `downto`). The default `FALSE` keeps the legacy behaviour, where mux input order is determined by column order in the bootstrapped switch matrix CSV.

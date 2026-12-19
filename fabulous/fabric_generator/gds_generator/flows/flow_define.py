@@ -23,6 +23,7 @@ from fabulous.fabric_generator.gds_generator.steps.extract_pdk_info import (
 from fabulous.fabric_generator.gds_generator.steps.magic_streamout import (
     FABulousMagicStreamOut,
 )
+from fabulous.fabric_generator.gds_generator.steps.rcx_rules_check import FABulousRCX
 from fabulous.fabric_generator.gds_generator.steps.synthesis import (
     FABulousSynthesis,
 )
@@ -107,7 +108,7 @@ physical_steps: list[type[Step]] = [
     Checker.WireLength,
     OpenROAD.FillInsertion,
     Odb.CellFrequencyTables,
-    OpenROAD.RCX,
+    FABulousRCX,
     OpenROAD.STAPostPNR,
     OpenROAD.IRDropReport,
 ]
@@ -116,7 +117,7 @@ tile_optimisation_physical_steps: list[type[Step]] = [
     TileAreaOptimisation,
     OpenROAD.FillInsertion,
     Odb.CellFrequencyTables,
-    OpenROAD.RCX,
+    FABulousRCX,
     OpenROAD.IRDropReport,
 ]
 
@@ -152,7 +153,7 @@ classic_gating_config_vars: dict[str, list[str]] = {
     "OpenROAD.ResizerTimingPostCTS": ["RUN_POST_CTS_RESIZER_TIMING"],
     "OpenROAD.ResizerTimingPostGRT": ["RUN_POST_GRT_RESIZER_TIMING"],
     "OpenROAD.CTS": ["RUN_CTS"],
-    "OpenROAD.RCX": ["RUN_SPEF_EXTRACTION"],
+    "FABulous.RCX": ["RUN_SPEF_EXTRACTION"],
     "OpenROAD.TapEndcapInsertion": ["RUN_TAP_ENDCAP_INSERTION"],
     "Odb.HeuristicDiodeInsertion": ["RUN_HEURISTIC_DIODE_INSERTION"],
     "OpenROAD.RepairAntennas": ["RUN_ANTENNA_REPAIR"],

@@ -165,6 +165,44 @@ class TestTileOptimisation:
         assert result is True
 
 
+class TestPlacementProbe:
+    """The global placement state kept for the ConfigMem remap."""
+
+    def test_probe_needs_no_opt(self, mock_config: Config, mock_state: State) -> None:
+        """A placement probe inside the area search is refused."""
+        cfg = mock_config.copy(FABULOUS_PLACEMENT_PROBE=True)
+        step = TileAreaOptimisation(cfg)
+        step.config = cfg
+        with pytest.raises(FlowException, match="no_opt"):
+            step.run(mock_state)
+
+    def test_probe_without_placement_raises(
+        self, mock_config: Config, mock_state: State
+    ) -> None:
+        """A probe that never reached global placement has no state to return."""
+        cfg = mock_config.copy(FABULOUS_PLACEMENT_PROBE=True)
+        step = TileAreaOptimisation(cfg)
+        step.config = cfg
+        with pytest.raises(RuntimeError, match="before global placement"):
+            step.post_loop_callback(mock_state)
+
+    @pytest.mark.parametrize("probe", [True, False])
+    def test_global_placement_state_is_kept(
+        self, mocker: MockerFixture, mock_config: Config, mock_state: State, probe: bool
+    ) -> None:
+        """Every run keeps the state after global placement; only a probe stops."""
+        from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import (
+            OpenROAD,
+        )
+
+        cfg = mock_config.copy(FABULOUS_PLACEMENT_PROBE=probe)
+        step = TileAreaOptimisation(cfg)
+        step.config = cfg
+        gpl = mocker.Mock(spec=OpenROAD.GlobalPlacement)
+        assert step.mid_iteration_break(mock_state, gpl) is probe
+        assert step.gpl_state is mock_state
+
+
 class TestSupertileDieAreaGridAlignment:
     """BALANCE/LARGE die-area sizing must keep every logical division on-grid.
 
@@ -640,3 +678,9 @@ class TestComputeBinarySearchDimensions:
         )
         # (2 + 10) / 2 = 6.
         assert new_w == Decimal(6)
+
+
+def test_loop_declares_the_clock_strip_check_settings() -> None:
+    """A ClockStripCheck substituted into the loop gets its configured values."""
+    names = {v.name for v in TileAreaOptimisation.config_vars}
+    assert {"FABULOUS_CLOCK_STRIP_CHECK_FAIL", "FABULOUS_CLOCK_STRIP_MAX_GAP"} <= names

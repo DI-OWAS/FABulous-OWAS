@@ -28,6 +28,21 @@ from fabulous.fabric_generator.gds_generator.steps.common_variables import (
 from fabulous.fabric_generator.gds_generator.steps.diodes_on_ports import (
     FABulousDiodesOnPorts,
 )
+from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
+    FABulousClockBufferRow,
+    FABulousClockFirstRouting,
+    FABulousClockLeafInsert,
+    FABulousClockNDR,
+    FABulousClockNetDiode,
+    FABulousClockPassThrough,
+    FABulousClockPinLayer,
+    FABulousClockStripCheck,
+    FABulousClockViaArray,
+    FABulousCoreRows,
+    FABulousImprovePlacement,
+    FABulousLoadCells,
+    FABulousPortDiodesAtPins,
+)
 from fabulous.fabric_generator.gds_generator.steps.tile_IO_placement import (
     FABulousTileIOPlacement,
 )
@@ -113,10 +128,27 @@ var = [
     tile_logical_width_variable,
     tile_logical_height_variable,
     Variable(
+        "FABULOUS_TM1_BAND_MARGIN",
+        Decimal,
+        "Margin (um) added on both sides of the TopMetal1 routing obstruction over "
+        "each PDN stripe band, so tile signals keep the spacing to the parent's "
+        "TopMetal1 rows although those drift against the bands (parent pitch on the "
+        "manufacturing grid).",
+        default=Decimal(0),
+    ),
+    Variable(
         "FABULOUS_BASE_OPTIMISATION_ITERATION_START",
         int,
         "The base iteration number to start from for optimisations.",
         default=15,
+    ),
+    Variable(
+        "FABULOUS_PLACEMENT_PROBE",
+        bool,
+        "End the physical loop right after global placement and return the placed "
+        "state, which has no routed views. Only with FABULOUS_OPT_MODE no_opt. Used "
+        "by the ConfigMem remap rounds (FABULOUS_CONFIGMEM_REMAP).",
+        default=False,
     ),
 ]
 
@@ -165,6 +197,22 @@ class TileAreaOptimisation(WhileStep):
         Checker.WireLength,
     ]
 
+    OptionalSteps = [
+        FABulousImprovePlacement,
+        FABulousClockLeafInsert,
+        FABulousClockBufferRow,
+        FABulousClockFirstRouting,
+        FABulousClockViaArray,
+        FABulousClockStripCheck,
+        FABulousClockNDR,
+        FABulousClockPinLayer,
+        FABulousClockPassThrough,
+        FABulousPortDiodesAtPins,
+        FABulousClockNetDiode,
+        FABulousLoadCells,
+        FABulousCoreRows,
+    ]
+
     config_vars = var
 
     max_iterations = 20
@@ -178,6 +226,9 @@ class TileAreaOptimisation(WhileStep):
     iter_count: int = 0
 
     last_core_area: Decimal | None = None
+
+    # state after global placement, read by the ConfigMem remap (probe and full run)
+    gpl_state: State | None = None
 
     # (input_bits, output_bits) captured from the design__io__count__*
     # metrics that FABulousTileIOPlacement emits. Cached on the instance
@@ -494,6 +545,10 @@ class TileAreaOptimisation(WhileStep):
 
     def post_loop_callback(self, state: State) -> State:  # noqa: ARG002
         """Post loop callback."""
+        if self.config["FABULOUS_PLACEMENT_PROBE"]:
+            if self.gpl_state is None:
+                raise RuntimeError("Placement probe ended before global placement")
+            return self.gpl_state
         if self.last_working_state is None:
             if self.config["FABULOUS_OPT_MODE"] == OptMode.NO_OPT:
                 raise RuntimeError(
@@ -532,6 +587,9 @@ class TileAreaOptimisation(WhileStep):
 
     def mid_iteration_break(self, state: State, step: Step) -> bool:
         """Mid iteration callback."""
+        if isinstance(step, OpenROAD.GlobalPlacement):
+            self.gpl_state = state
+            return bool(self.config["FABULOUS_PLACEMENT_PROBE"])
         if not isinstance(step, Checker.TrDRC):
             return False
 
@@ -553,6 +611,13 @@ class TileAreaOptimisation(WhileStep):
     ) -> tuple[ViewsUpdate, MetricsUpdate]:
         """Run the tile optimisation step."""
         self.clean_probes = []
+        if (
+            self.config["FABULOUS_PLACEMENT_PROBE"]
+            and self.config["FABULOUS_OPT_MODE"] != OptMode.NO_OPT
+        ):
+            raise FlowException(
+                "FABULOUS_PLACEMENT_PROBE needs FABULOUS_OPT_MODE no_opt"
+            )
         if self.config["IGNORE_ANTENNA_VIOLATIONS"]:
             info("Ignoring antenna violations during tile optimisation.")
             self.config = self.config.copy(ERROR_ON_TR_DRC=False)

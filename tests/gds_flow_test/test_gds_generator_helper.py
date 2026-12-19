@@ -8,13 +8,16 @@ from unittest.mock import MagicMock
 
 import pytest
 from librelane.config.config import Config
+from librelane.flows.flow import FlowException
 from librelane.state.state import State
 from pytest_mock import MockerFixture
 
 from fabulous.fabric_generator.gds_generator.helper import (
     get_layer_info,
+    get_layer_min_spacing,
     get_pitch,
     get_routing_obstructions,
+    parse_lef_min_spacing,
     round_die_area,
     round_die_dimension,
     round_up_decimal,
@@ -41,6 +44,43 @@ M3 Y 0 0.28
 """
     tracks_file.write_text(tracks_content)
     return tracks_file
+
+
+@pytest.fixture
+def sample_tech_lef(tmp_path: Path) -> Path:
+    """Create a tech LEF with plain and table spacing rules (M3 has none)."""
+    lef = tmp_path / "tech.lef"
+    lef.write_text(
+        """VERSION 5.8 ;
+LAYER M1
+  TYPE ROUTING ;
+  WIDTH 0.12 ;
+  SPACING 0.14 ;
+  SPACING 0.5 RANGE 1.0 100 ;
+END M1
+
+LAYER V1
+  TYPE CUT ;
+  SPACING 0.1 ;
+END V1
+
+LAYER M2
+  TYPE ROUTING ;  # comment
+  SPACINGTABLE
+  PARALLELRUNLENGTH 0.00 1.00
+  WIDTH 0.00        0.20    0.20
+  WIDTH 0.39        0.20    0.24 ;
+END M2
+
+VIA V12 DEFAULT
+  LAYER M1 ;
+    RECT -0.1 -0.1 0.1 0.1 ;
+END V12
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return lef
 
 
 class TestGetLayerInfo:
@@ -274,46 +314,81 @@ class TestRoundDieArea:
         assert result["DIE_AREA"][1] == 0
 
 
+def _obs_config(
+    mock_config: MagicMock, tracks: Path, get_values: dict[str, Any]
+) -> MagicMock:
+    """Mock config for get_routing_obstructions: die 100 x 100, given `get` values."""
+    mock_config.get.side_effect = lambda key, default=None: get_values.get(key, default)
+    mock_config.__getitem__.side_effect = lambda key: {
+        "DIE_AREA": (0, 0, 100, 100),
+        "IO_PIN_V_LAYER": "M1",
+        "IO_PIN_H_LAYER": "M2",
+        "FP_TRACKS_INFO": str(tracks),
+    }.get(key)
+    return mock_config
+
+
+class TestParseLefMinSpacing:
+    """Tests for the tech LEF minimum spacing parser."""
+
+    def test_routing_layers_only(self, sample_tech_lef: Path) -> None:
+        """Plain SPACING, first SPACINGTABLE value; cut layers, VIAs skipped."""
+        assert parse_lef_min_spacing(sample_tech_lef) == {
+            "M1": Decimal("0.14"),
+            "M2": Decimal("0.20"),
+        }
+
+    def test_tech_lef_by_default_corner(
+        self, sample_tech_lef: Path, mock_config: MagicMock
+    ) -> None:
+        """The tech LEF is the TECH_LEFS entry matching DEFAULT_CORNER."""
+        values = {
+            "TECH_LEFS": {"nom_*": sample_tech_lef},
+            "DEFAULT_CORNER": "nom_tt_025C_1v80",
+        }
+        mock_config.get.side_effect = lambda key, default=None: values.get(key, default)
+        assert get_layer_min_spacing(mock_config)["M1"] == Decimal("0.14")
+
+    @pytest.mark.parametrize(
+        "tech_lefs",
+        [
+            pytest.param({"nom_*": "a.lef"}, id="no_match"),
+            pytest.param({"max_*": "a.lef", "max_ss*": "b.lef"}, id="two_match"),
+        ],
+    )
+    def test_tech_lef_not_unique_fails(
+        self, mock_config: MagicMock, tech_lefs: dict[str, str]
+    ) -> None:
+        """No silent zero edge offset when the corner selects no or several LEFs."""
+        values = {"TECH_LEFS": tech_lefs, "DEFAULT_CORNER": "max_ss_100C_1v60"}
+        mock_config.get.side_effect = lambda key, default=None: values.get(key, default)
+        with pytest.raises(FlowException, match="exactly one tech LEF"):
+            get_layer_min_spacing(mock_config)
+
+
 class TestGetRoutingObstructions:
     """Tests for get_routing_obstructions function."""
 
     @pytest.mark.parametrize(
-        ("custom_obs", "v_layer", "h_layer", "expected_count", "expected_contains"),
+        ("custom_obs", "expected_count", "expected_contains"),
         [
             pytest.param(
                 None,
-                "M1",
-                "M2",
                 12,
                 [
                     ("M1", Decimal(0), Decimal("-0.14"), Decimal(100), Decimal(0)),
                     ("M2", Decimal("-0.28"), Decimal(0), Decimal(0), Decimal(100)),
                 ],
-                id="no_custom_diff_layers",
-            ),
-            pytest.param(
-                None,
-                "M1",
-                "M1",
-                12,
-                [
-                    ("M1", Decimal(0), Decimal("-0.14"), Decimal(100), Decimal(0)),
-                    ("M1", Decimal("-0.14"), Decimal(0), Decimal(0), Decimal(100)),
-                ],
-                id="no_custom_same_layer",
+                id="no_custom",
             ),
             pytest.param(
                 [("M3", 10, 10, 20, 20)],
-                "M1",
-                "M2",
                 13,
                 [("M3", 10, 10, 20, 20)],
                 id="custom_other_layer",
             ),
             pytest.param(
                 [("M1", 5, 5, 15, 15)],
-                "M1",
-                "M2",
                 13,
                 [
                     ("M1", 5, 5, 15, 15),
@@ -328,19 +403,13 @@ class TestGetRoutingObstructions:
         sample_tracks_file: Path,
         mock_config: MagicMock,
         custom_obs: list[tuple[str, Any, Any, Any, Any]] | None,
-        v_layer: str,
-        h_layer: str,
         expected_count: int,
         expected_contains: list[tuple[str, Any, Any, Any, Any]],
     ) -> None:
-        """Streamlined test for various obstruction scenarios."""
-        mock_config.get.return_value = custom_obs
-        mock_config.__getitem__.side_effect = lambda key: {
-            "DIE_AREA": (0, 0, 100, 100),
-            "IO_PIN_V_LAYER": v_layer,
-            "IO_PIN_H_LAYER": h_layer,
-            "FP_TRACKS_INFO": str(sample_tracks_file),
-        }.get(key)
+        """Without a tech LEF the edge obstructions start at the edges."""
+        _obs_config(
+            mock_config, sample_tracks_file, {"ROUTING_OBSTRUCTIONS": custom_obs}
+        )
 
         result = get_routing_obstructions(mock_config)
 
@@ -348,17 +417,45 @@ class TestGetRoutingObstructions:
         for item in expected_contains:
             assert item in result
 
+    def test_edge_offsets_from_tech_lef(
+        self,
+        sample_tracks_file: Path,
+        sample_tech_lef: Path,
+        mock_config: MagicMock,
+    ) -> None:
+        """Edge obstructions move out by half the tech LEF min spacing."""
+        _obs_config(
+            mock_config,
+            sample_tracks_file,
+            {
+                "TECH_LEFS": {"nom_*": sample_tech_lef},
+                "DEFAULT_CORNER": "nom_tt_025C_1v80",
+            },
+        )
+
+        result = get_routing_obstructions(mock_config)
+
+        assert len(result) == 12
+        for item in [
+            # half of 0.14 (M1) / 0.20 (M2) outside all four edges
+            ("M1", Decimal(0), Decimal("-0.21"), 100, Decimal("-0.07")),
+            ("M1", Decimal(0), Decimal("100.07"), 100, Decimal("100.21")),
+            ("M1", Decimal("-0.21"), Decimal(0), Decimal("-0.07"), 100),
+            ("M1", Decimal("100.07"), Decimal(0), Decimal("100.21"), 100),
+            ("M2", Decimal("-0.38"), Decimal(0), Decimal("-0.10"), 100),
+            ("M2", Decimal(0), Decimal("100.10"), 100, Decimal("100.38")),
+            # no spacing in the LEF: at the edge
+            ("M3", Decimal(0), Decimal("-0.14"), 100, Decimal(0)),
+        ]:
+            assert item in result
+
     def test_get_routing_obstructions_invalid_format(
         self, sample_tracks_file: Path, mock_config: MagicMock
     ) -> None:
         """Test error handling for invalid obstruction format."""
-        mock_config.get.return_value = [("M1", 10, 10)]  # Missing coords
-        mock_config.__getitem__.side_effect = lambda key: {
-            "DIE_AREA": (0, 0, 100, 100),
-            "IO_PIN_V_LAYER": "M1",
-            "IO_PIN_H_LAYER": "M2",
-            "FP_TRACKS_INFO": str(sample_tracks_file),
-        }.get(key)
+        _obs_config(
+            mock_config, sample_tracks_file, {"ROUTING_OBSTRUCTIONS": [("M1", 10, 10)]}
+        )
 
         with pytest.raises(ValueError, match="Invalid obstruction"):
             get_routing_obstructions(mock_config)
@@ -424,5 +521,11 @@ class TestStartFlow:
         start_flow(flow, frm="OpenROAD.Floorplan", run_tag=run_tag, last_run=last_run)
         flow.start.assert_called_once()
         kwargs = flow.start.call_args.kwargs
-        assert kwargs.keys() == {"with_initial_state", "frm"}
+        assert kwargs.keys() == {"with_initial_state", "frm", "tag"}
+        assert kwargs["tag"] is None
         assert kwargs["with_initial_state"].metrics["mark"] == mark
+
+    def test_fork_gets_the_given_tag(self, mocker: MockerFixture, runs: Path) -> None:
+        flow = mocker.MagicMock(design_dir=str(runs))
+        start_flow(flow, frm="OpenROAD.Floorplan", run_tag="RUN_A", fork_tag="FORK")
+        assert flow.start.call_args.kwargs["tag"] == "FORK"
