@@ -20,6 +20,7 @@ from fabulous.fabric_generator.gds_generator.configmem_rounds import (
     check_run_record,
     compare_final_placement,
     configmem_files_of_build,
+    macro_configmem_files,
     placed_latches_of_run,
     restored_on_failure,
     resumed_run_dir,
@@ -247,33 +248,34 @@ def test_configmem_view_records_and_checks(default_csv: Path, tmp_path: Path) ->
     hdl = default_csv.with_suffix(".v")
     hdl.write_text("module T_ConfigMem; endmodule\n", encoding="utf-8", newline="\n")
     views = tmp_path / "final_views"
-    assert not check_configmem_view("T", views, default_csv, hdl)
-    write_configmem_view(views, default_csv, hdl, {"chosen_round": 1})
+    files = [default_csv, hdl]
+    assert check_configmem_view("T", views, files) == files
+    write_configmem_view(views, files, {"chosen_round": 1})
     record = json.loads((views / "configmem" / "remap.json").read_text())
     assert record["remap"] == {"chosen_round": 1}
     assert (views / "configmem" / default_csv.name).read_bytes() == (
         default_csv.read_bytes()
     )
-    assert check_configmem_view("T", views, default_csv, hdl)
+    assert check_configmem_view("T", views, files) == []
     rows, slots = read_csv(default_csv)
     first, second = sorted(slots)[:2]
     write_csv(default_csv, rows, {**slots, first: slots[second], second: slots[first]})
     with pytest.raises(FlowException, match="Tile T: .* differs"):
-        check_configmem_view("T", views, default_csv, hdl)
+        check_configmem_view("T", views, files)
 
 
 @pytest.fixture
-def recorded_tile(default_csv: Path, tmp_path: Path) -> tuple[Path, Path, Path]:
+def recorded_tile(default_csv: Path, tmp_path: Path) -> tuple[Path, list[Path]]:
     """A tile macro whose ConfigMem record matches the tile's csv and HDL."""
     hdl = default_csv.with_suffix(".v")
     hdl.write_text("module T_ConfigMem; endmodule\n", encoding="utf-8", newline="\n")
     views = tmp_path / "final_views"
-    write_configmem_view(views, default_csv, hdl, {"chosen_round": 1})
-    return views, default_csv, hdl
+    write_configmem_view(views, [default_csv, hdl], {"chosen_round": 1})
+    return views, [default_csv, hdl]
 
 
 def test_configmem_records_pass_when_the_record_matches(
-    mocker: MockerFixture, recorded_tile: tuple[Path, Path, Path]
+    mocker: MockerFixture, recorded_tile: tuple[Path, list[Path]]
 ) -> None:
     """A matching record passes without looking up the tile's build config."""
     remap_enabled = mocker.Mock()
@@ -282,10 +284,10 @@ def test_configmem_records_pass_when_the_record_matches(
 
 
 def test_configmem_records_name_the_tile_and_both_hashes(
-    recorded_tile: tuple[Path, Path, Path],
+    recorded_tile: tuple[Path, list[Path]],
 ) -> None:
     """A csv changed after the build fails the stitch with the tile and both hashes."""
-    views, csv_path, _ = recorded_tile
+    views, (csv_path, _) = recorded_tile
     recorded = json.loads((views / "configmem" / "remap.json").read_text())["sha256"]
     rows, slots = read_csv(csv_path)
     first, second = sorted(slots)[:2]
@@ -300,10 +302,10 @@ def test_configmem_records_name_the_tile_and_both_hashes(
 
 @pytest.mark.parametrize("remap", [True, False])
 def test_configmem_records_missing(
-    mocker: MockerFixture, recorded_tile: tuple[Path, Path, Path], remap: bool
+    mocker: MockerFixture, recorded_tile: tuple[Path, list[Path]], remap: bool
 ) -> None:
     """No record: an error for a tile built with the remap, a listed tile otherwise."""
-    views, csv_path, hdl = recorded_tile
+    views, _ = recorded_tile
     (views / "configmem" / "remap.json").unlink()
     remap_enabled = mocker.Mock(return_value=remap)
     if remap:
@@ -339,6 +341,65 @@ def test_configmem_files_of_build(default_csv: Path) -> None:
     hdl.unlink()
     with pytest.raises(FileNotFoundError, match="missing"):
         configmem_files_of_build(default_csv, hdl)
+
+
+def _configmem_pair(directory: Path, name: str) -> list[Path]:
+    csv_path = directory / f"{name}_ConfigMem.csv"
+    generateConfigMemInit(csv_path, CONFIG_BITS, FRAME_BITS, FRAMES)
+    hdl = csv_path.with_suffix(".v")
+    hdl.write_text(f"module {name}_ConfigMem; endmodule\n", encoding="utf-8")
+    return [csv_path, hdl]
+
+
+@pytest.fixture
+def supertile(mocker: MockerFixture, tmp_path: Path) -> SuperTile:
+    """A supertile `ST` of sub-tiles `ST_0` and `ST_1`, each in its own directory."""
+    tiles = []
+    for name in ("ST_0", "ST_1"):
+        (tmp_path / "ST" / name).mkdir(parents=True)
+        sub_tile = mocker.Mock(
+            spec=Tile, tileDir=tmp_path / "ST" / name / f"{name}.csv"
+        )
+        sub_tile.name = name
+        tiles.append(sub_tile)
+    tile = mocker.Mock(spec=SuperTile, tileDir=tmp_path / "ST" / "ST.csv", tiles=tiles)
+    tile.name = "ST"
+    return tile
+
+
+def test_macro_configmem_files_of_a_supertile(supertile: SuperTile) -> None:
+    """Every sub-tile ConfigMem counts, the supertile's own one when it exists."""
+    st_dir = supertile.tileDir.parent
+    sub_files = [
+        *_configmem_pair(st_dir / "ST_0", "ST_0"),
+        *_configmem_pair(st_dir / "ST_1", "ST_1"),
+    ]
+    assert macro_configmem_files(supertile, ".v") == sub_files
+    own_files = _configmem_pair(st_dir, "ST")
+    assert macro_configmem_files(supertile, ".v") == [*sub_files, *own_files]
+    own_files[1].unlink()
+    with pytest.raises(FileNotFoundError, match="missing"):
+        macro_configmem_files(supertile, ".v")
+
+
+def test_configmem_records_check_each_supertile_configmem(
+    supertile: SuperTile, tmp_path: Path
+) -> None:
+    """A changed sub-tile csv fails; a record without the sub-tiles leaves them out."""
+    st_dir = supertile.tileDir.parent
+    _configmem_pair(st_dir / "ST_0", "ST_0")
+    _configmem_pair(st_dir / "ST_1", "ST_1")
+    own_files = _configmem_pair(st_dir, "ST")
+    files = macro_configmem_files(supertile, ".v")
+    views = tmp_path / "final_views"
+    write_configmem_view(views, files, None)
+    assert check_configmem_records({"ST": (views, files)}, lambda _: False) == []
+    sub_csv = st_dir / "ST_1" / "ST_1_ConfigMem.csv"
+    sub_csv.write_text(sub_csv.read_text() + "\n", encoding="utf-8")
+    with pytest.raises(FlowException, match="Tile ST: .*ST_1_ConfigMem.csv"):
+        check_configmem_records({"ST": (views, files)}, lambda _: False)
+    write_configmem_view(views, own_files, None)
+    assert check_configmem_records({"ST": (views, files)}, lambda _: False) == ["ST"]
 
 
 @pytest.mark.parametrize(
@@ -467,25 +528,25 @@ def test_restored_on_failure(default_csv: Path) -> None:
 
 
 @pytest.fixture
-def configmem_files(default_csv: Path) -> tuple[Path, Path]:
+def configmem_files(default_csv: Path) -> list[Path]:
     """A tile's ConfigMem csv and HDL."""
     hdl = default_csv.with_suffix(".v")
     hdl.write_text("module T_ConfigMem; endmodule\n", encoding="utf-8")
-    return default_csv, hdl
+    return [default_csv, hdl]
 
 
 def test_run_record_catches_a_changed_file(
-    tmp_path: Path, configmem_files: tuple[Path, Path]
+    tmp_path: Path, configmem_files: list[Path]
 ) -> None:
     """A run resumed after its csv changed fails; one without a record is unchecked."""
-    csv_path, hdl = configmem_files
+    csv_path = configmem_files[0]
     run = tmp_path / "runs" / "RUN_A"
-    assert not check_run_record(run, csv_path, hdl)
-    write_run_record(run, csv_path, hdl)
-    assert check_run_record(run, csv_path, hdl)
+    assert check_run_record(run, configmem_files) == configmem_files
+    write_run_record(run, configmem_files)
+    assert check_run_record(run, configmem_files) == []
     csv_path.write_text(csv_path.read_text() + "\n", encoding="utf-8")
     with pytest.raises(FlowException, match="changed since run RUN_A started"):
-        check_run_record(run, csv_path, hdl)
+        check_run_record(run, configmem_files)
 
 
 def test_resumed_run_dir(tmp_path: Path) -> None:
@@ -516,7 +577,7 @@ def test_resumed_run_dir(tmp_path: Path) -> None:
 def test_run_selection_with_record(
     mocker: MockerFixture,
     tmp_path: Path,
-    configmem_files: tuple[Path, Path],
+    configmem_files: list[Path],
     frm: str | None,
     run_tag: str | None,
     last_run: bool,
@@ -528,12 +589,11 @@ def test_run_selection_with_record(
         "fabulous.fabric_generator.gds_generator.configmem_rounds.new_run_tag",
         return_value="FORK",
     )
-    csv_path, hdl = configmem_files
     runs = tmp_path / "runs"
-    write_run_record(runs / "RUN_A", csv_path, hdl)
+    write_run_record(runs / "RUN_A", configmem_files)
     before = {p.name for p in runs.iterdir()}
     assert (
-        run_selection_with_record(frm, run_tag, last_run, runs, csv_path, hdl)
+        run_selection_with_record(frm, run_tag, last_run, runs, configmem_files)
         == expected
     )
     new = {p.name for p in runs.iterdir()} - before
@@ -542,12 +602,12 @@ def test_run_selection_with_record(
 
 
 def test_run_selection_refuses_a_changed_csv(
-    tmp_path: Path, configmem_files: tuple[Path, Path]
+    tmp_path: Path, configmem_files: list[Path]
 ) -> None:
     """Resuming or forking a run whose csv changed stops before the flow starts."""
-    csv_path, hdl = configmem_files
+    csv_path = configmem_files[0]
     runs = tmp_path / "runs"
-    write_run_record(runs / "RUN_A", csv_path, hdl)
+    write_run_record(runs / "RUN_A", configmem_files)
     csv_path.write_text(csv_path.read_text() + "\n", encoding="utf-8")
     with pytest.raises(FlowException, match="changed since run RUN_A"):
-        run_selection_with_record(None, None, True, runs, csv_path, hdl)
+        run_selection_with_record(None, None, True, runs, configmem_files)

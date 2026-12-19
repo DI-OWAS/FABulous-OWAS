@@ -44,7 +44,7 @@ from fabulous.fabric_generator.code_generator.code_generator_VHDL import (
 from fabulous.fabric_generator.gds_generator.configmem_rounds import (
     check_configmem_records,
     compare_final_placement,
-    configmem_files_of_build,
+    macro_configmem_files,
     new_run_tag,
     placed_latches_of_run,
     restored_on_failure,
@@ -752,14 +752,14 @@ class FABulous_API:
                 run_tag = tag
                 flow = make_flow({})
         fork_tag = None
-        if configmem_files_of_build(configmem_csv, configmem_hdl):
+        configmem_files = macro_configmem_files(tile, self.fileExtension)
+        if configmem_files:
             run_tag, last_run, fork_tag = run_selection_with_record(
                 frm,
                 run_tag,
                 last_run,
                 Path(flow.design_dir) / "runs",
-                configmem_csv,
-                configmem_hdl,
+                configmem_files,
             )
         result = start_flow(
             flow, frm=frm, run_tag=run_tag, last_run=last_run, fork_tag=fork_tag
@@ -775,10 +775,8 @@ class FABulous_API:
         final_views = final_view or out_folder / "final_views"
         logger.info(f"Saving final views for FABulous to {final_views}")
         result.save_snapshot(final_views)
-        if configmem_files_of_build(configmem_csv, configmem_hdl):
-            write_configmem_view(
-                Path(final_views), configmem_csv, configmem_hdl, remap_report
-            )
+        if configmem_files:
+            write_configmem_view(Path(final_views), configmem_files, remap_report)
         logger.info("Macro flow completed.")
 
     def tile_configmem_remap(
@@ -885,13 +883,11 @@ class FABulous_API:
         logger.info(f"Output folder: {out_folder.resolve()}")
         macros = {}
         for name, final_views in tile_macro_paths.items():
-            configmem_csv = config_mem_csv_path(self.fabric.getTileByName(name))
-            if configmem_csv.exists():
-                macros[name] = (
-                    final_views,
-                    configmem_csv,
-                    configmem_csv.with_suffix(self.fileExtension),
-                )
+            configmem_files = macro_configmem_files(
+                self.fabric.getTileByName(name), self.fileExtension
+            )
+            if configmem_files:
+                macros[name] = (final_views, configmem_files)
         unrecorded = check_configmem_records(
             macros,
             lambda name: self.tile_configmem_remap(
