@@ -992,3 +992,23 @@ class FABulousTargetedRepairPrePlace(FABulousTargetedRepair):
         env = super().prepare_env(env, state)
         env["FABULOUS_TARGETED_REPAIR_BEFORE_PLACEMENT"] = "1"
         return env
+
+
+@Step.factory.register()
+class FABulousTargetedRepairFanout(FABulousTargetedRepair):
+    """Repair fanout of the filtered nets after global placement, nothing else.
+
+    Same filters as `FABulous.TargetedRepair`, always repaired through repair_design,
+    but only nets over `FABULOUS_TARGETED_REPAIR_MAX_FANOUT` may change. On the placed
+    netlist repair_design groups the loads by location, so the buffer trees stay short
+    (before placement it cannot). Slew repair follows in a placed or routed variant.
+    """
+
+    id = "FABulous.TargetedRepairFanout"
+    name = "Targeted Repair (Fanout, Post-Global Placement)"
+
+    def prepare_env(self, env: dict, state: object) -> dict:
+        """Select the fanout-only mode in the shared script."""
+        env = super().prepare_env(env, state)
+        env["FABULOUS_TARGETED_REPAIR_FANOUT_ONLY"] = "1"
+        return env

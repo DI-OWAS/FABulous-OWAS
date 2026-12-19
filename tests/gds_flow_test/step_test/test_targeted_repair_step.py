@@ -9,6 +9,7 @@ from pytest_mock import MockerFixture
 
 from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
     FABulousTargetedRepair,
+    FABulousTargetedRepairFanout,
     FABulousTargetedRepairPostGRT,
     FABulousTargetedRepairPrePlace,
 )
@@ -147,3 +148,20 @@ def test_pre_place_selects_unplaced_mode(
 def test_tile_loop_declares_pre_place_step() -> None:
     """A tile can substitute the pre-placement variant into the loop."""
     assert FABulousTargetedRepairPrePlace in TileAreaOptimisation.OptionalSteps
+
+
+def test_fanout_selects_fanout_only_mode(
+    mock_config: Config, mock_state: State, mocker: MockerFixture
+) -> None:
+    """The fanout variant passes the same settings plus its mode flag."""
+    mocker.patch("librelane.steps.openroad.OpenROADStep.prepare_env", return_value={})
+    step = FABulousTargetedRepairFanout(mock_config.copy(**_SETTINGS), mock_state)
+    step.config = mock_config.copy(**_SETTINGS)
+    env = step.prepare_env({}, mock_state)
+    assert env["FABULOUS_TARGETED_REPAIR_FANOUT_ONLY"] == "1"
+    assert "FABULOUS_TARGETED_REPAIR_BEFORE_PLACEMENT" not in env
+
+
+def test_tile_loop_declares_fanout_step() -> None:
+    """A tile can substitute the fanout variant into the loop."""
+    assert FABulousTargetedRepairFanout in TileAreaOptimisation.OptionalSteps

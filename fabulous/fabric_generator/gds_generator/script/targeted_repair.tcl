@@ -15,6 +15,8 @@ source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
 set after_grt [info exists ::env(FABULOUS_TARGETED_REPAIR_AFTER_GRT)]
 # FABulous.TargetedRepairPrePlace: unplaced cells, no wire estimate, so only fanout (and pin-load) limits act
 set before_placement [info exists ::env(FABULOUS_TARGETED_REPAIR_BEFORE_PLACEMENT)]
+# FABulous.TargetedRepairFanout: placed, repair_design on the nets over the fanout limit only
+set fanout_only [info exists ::env(FABULOUS_TARGETED_REPAIR_FANOUT_ONLY)]
 if { $after_grt } {
     # FABulous.TargetedRepairPostGRT: rerun global routing so the estimate sees the current routes
     source $::env(SCRIPTS_DIR)/openroad/common/grt.tcl
@@ -42,7 +44,7 @@ if { [info exists ::env(FABULOUS_TARGETED_REPAIR_SLEW_LIMIT)] } {
 set use_repair_design [expr {[info exists ::env(FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN)] \
     && $::env(FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN)}]
 # unplaced cells have no location for the table repair's buffer: always repair_design before placement
-if { $before_placement } { set use_repair_design 1 }
+if { $before_placement || $fanout_only } { set use_repair_design 1 }
 # nets matching this are buffered even when their driver has an upsize entry; unset matches nothing
 set buffer_nets_rx {^$}
 if { [info exists ::env(FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX)] } {
@@ -116,7 +118,7 @@ foreach net [get_nets *] {
     # After global routing only the routed slew counts: the fanout rule already ran after placement.
     set over_fanout [expr {!$after_grt && $fanout > $max_fanout}]
     # before placement only the fanout limit is meaningful: repair_design may not touch nets within it
-    if { $before_placement && !$over_fanout } {
+    if { ($before_placement || $fanout_only) && !$over_fanout } {
         lappend excluded $net
         continue
     }
