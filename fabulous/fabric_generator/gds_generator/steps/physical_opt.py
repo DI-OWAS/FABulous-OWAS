@@ -429,6 +429,15 @@ class FABulousClockFirstRouting(OpenROADStep):
 
     config_vars = DetailedRouting.config_vars + [
         Variable(
+            "FABULOUS_CLOCK_FIRST_DROP_MIN_LAYER",
+            str | None,
+            "Lowest layer of the strip drops in global and detailed routing (e.g. "
+            "Metal4). The drops are not clock nets for STA and get the signal range, "
+            "so a drop can run long on a low layer and, FIXED, block the pin access "
+            "of the cells under it. None: from RT_MIN_LAYER.",
+            default=None,
+        ),
+        Variable(
             "FABULOUS_CLOCK_STRIP_FENCE",
             Decimal | None,
             "Fence for this step: the layers between RT_MIN_LAYER and the clock max "
