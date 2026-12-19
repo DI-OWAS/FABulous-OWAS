@@ -123,6 +123,7 @@ puts "targeted repair: slew limit [format %.3f $slew_limit] ns, fanout limit $ma
 
 set resized 0
 set buffered 0
+set buffer_index 1
 if { $use_repair_design } {
     # OpenROAD repairs slew, cap and fanout (load splitting) of every net the filters above let through;
     # its slew target is the selection limit, as the estimate falls short of the routed slew
@@ -146,8 +147,13 @@ foreach entry $selected {
         set odb_net [$block findNet [get_full_name $net]]
         set iterm [$odb_inst findITerm [get_property $driver lib_pin_name]]
         incr buffered
-        set new_net [odb::dbNet_create $block "targeted_repair_net_$buffered"]
-        set buffer [odb::dbInst_create $block $buffer_master "targeted_repair_buf_$buffered"]
+        # names stay unique across the placed and the post-GRT pass
+        while { [$block findNet "targeted_repair_net_$buffer_index"] != "NULL" \
+            || [$block findInst "targeted_repair_buf_$buffer_index"] != "NULL" } {
+            incr buffer_index
+        }
+        set new_net [odb::dbNet_create $block "targeted_repair_net_$buffer_index"]
+        set buffer [odb::dbInst_create $block $buffer_master "targeted_repair_buf_$buffer_index"]
         $iterm disconnect
         $iterm connect $new_net
         [$buffer findITerm $buffer_in] connect $new_net
@@ -155,7 +161,7 @@ foreach entry $selected {
         set location [$odb_inst getLocation]
         $buffer setLocation [lindex $location 0] [lindex $location 1]
         $buffer setPlacementStatus PLACED
-        puts "targeted repair: buffer $name ($ref, fanout $fanout, slew [format %.3f $slew]) -> targeted_repair_buf_$buffered"
+        puts "targeted repair: buffer $name ($ref, fanout $fanout, slew [format %.3f $slew]) -> targeted_repair_buf_$buffer_index"
     }
 }
 global_connect
