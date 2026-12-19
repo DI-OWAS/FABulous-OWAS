@@ -19,6 +19,7 @@ from fabulous.fabric_definition.fabric import Fabric
 from fabulous.fabric_definition.supertile import SuperTile
 from fabulous.fabric_definition.tile import Tile
 from fabulous.fabric_generator.gds_generator.gen_io_pin_config_yaml import (
+    GENERATED_HASH_KEY,
     PinOrderConfig,
     _serialize_supertile_ports,
     _serialize_tile_ports,
@@ -208,6 +209,16 @@ class TestSerializeTilePorts:
         assert "UserCLK" in pins("WEST")
         assert "UserCLKo" in pins("EAST")
         assert not any("UserCLK" in p for p in pins("NORTH") + pins("SOUTH"))
+
+    def test_serialize_tile_ports_without_user_clk_out(self, mock_tile: Tile) -> None:
+        """Without UserCLKo only the UserCLK pin is left."""
+        result = _serialize_tile_ports(
+            mock_tile, user_clk_side=Side.WEST, user_clk_out=False
+        )
+
+        all_pins = [p for side in result.values() for c in side for p in c["pins"]]
+        assert "UserCLK" in all_pins
+        assert "UserCLKo" not in all_pins
 
     def test_serialize_tile_ports_east_includes_frame_data_o(
         self, mock_tile: Tile
@@ -488,6 +499,7 @@ class TestGenerateIOPinOrderConfig:
     def mock_tile(self, mocker: MockerFixture) -> Tile:
         """Create a mock tile for testing."""
         tile = mocker.MagicMock(spec=Tile)
+        tile.name = "TestTile"
 
         # Empty side ports for simplicity
         tile.getNorthSidePorts.return_value = []
@@ -642,6 +654,7 @@ class TestGenerateIOPinOrderConfig:
 
         # Simple tilemap
         mock_tile = mocker.MagicMock(spec=Tile)
+        mock_tile.name = "TestTile"
         mock_tile.pinOrderConfig = {
             Side.NORTH: PinOrderConfig(),
             Side.EAST: PinOrderConfig(),
@@ -745,6 +758,7 @@ class TestGenerateIOPinOrderConfig:
         mock_supertile.bels = []
 
         mock_tile = mocker.MagicMock(spec=Tile)
+        mock_tile.name = "TestTile"
         mock_tile.pinOrderConfig = {
             Side.NORTH: PinOrderConfig(),
             Side.EAST: PinOrderConfig(),
@@ -789,6 +803,7 @@ class TestGenerateIOPinOrderConfig:
         mock_supertile.bels = []
 
         mock_tile = mocker.MagicMock(spec=Tile)
+        mock_tile.name = "TestTile"
         mock_tile.pinOrderConfig = {
             Side.NORTH: PinOrderConfig(),
             Side.EAST: PinOrderConfig(),
@@ -819,6 +834,64 @@ class TestGenerateIOPinOrderConfig:
         all_pins = [pin for pins in pin_lists for pin in pins]
 
         assert "ext_in" in all_pins
+
+
+class TestUserCLKoAtExitEdge:
+    """The pin config follows `UserCLKoAtExitEdge` on a real fabric."""
+
+    @staticmethod
+    def _pins(tile: Tile | SuperTile, fabric: Fabric, outfile: Path) -> list[str]:
+        generate_IO_pin_order_config(tile, outfile, fabric=fabric)
+        config = yaml.safe_load(outfile.read_text())
+        config.pop(GENERATED_HASH_KEY)
+        return [
+            pin
+            for sides in config.values()
+            for side in sides.values()
+            for c in side
+            for pin in c["pins"]
+        ]
+
+    @pytest.mark.parametrize("at_exit_edge", [True, False])
+    def test_tile_at_exit_edge(self, tmp_path: Path, at_exit_edge: bool) -> None:
+        """West entry: the east tile loses its UserCLKo pin, the west one keeps it."""
+        west = make_empty_tile("W")
+        east = make_empty_tile("E")
+        fabric = Fabric(
+            fabric_dir=tmp_path / "fabric.csv",
+            tile=[[west, east]],
+            numberOfRows=1,
+            numberOfColumns=2,
+            userCLKSide=Side.WEST,
+            user_clk_out_at_exit_edge=at_exit_edge,
+        )
+
+        assert "UserCLKo" in self._pins(west, fabric, tmp_path / "w.yaml")
+        east_pins = self._pins(east, fabric, tmp_path / "e.yaml")
+        assert "UserCLK" in east_pins
+        assert ("UserCLKo" in east_pins) is at_exit_edge
+
+    def test_supertile_subtile_at_exit_edge(self, tmp_path: Path) -> None:
+        """A subtile type in the last column has no UserCLKo pin."""
+        top = make_empty_tile("ST_top")
+        bot = make_empty_tile("ST_bot")
+        top.partOfSuperTile = bot.partOfSuperTile = True
+        supertile = SuperTile(
+            name="ST", tileDir=tmp_path, tiles=[top, bot], tileMap=[[top], [bot]]
+        )
+        fabric = Fabric(
+            fabric_dir=tmp_path / "fabric.csv",
+            tile=[[top], [bot]],
+            numberOfRows=2,
+            numberOfColumns=1,
+            superTileDic={"ST": supertile},
+            userCLKSide=Side.WEST,
+            user_clk_out_at_exit_edge=False,
+        )
+
+        pins = self._pins(supertile, fabric, tmp_path / "st.yaml")
+        assert {"Tile_X0Y0_UserCLK", "Tile_X0Y1_UserCLK"} <= set(pins)
+        assert not any("UserCLKo" in p for p in pins)
 
 
 class TestPinOrderConfigIntegration:
