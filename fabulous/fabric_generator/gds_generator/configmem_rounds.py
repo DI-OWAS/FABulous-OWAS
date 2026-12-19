@@ -21,6 +21,7 @@ from librelane.state.design_format import DesignFormat
 from librelane.state.state import State
 from loguru import logger
 
+from fabulous.fabric_cad.gen_bitstream_spec import config_mem_csv_path
 from fabulous.fabric_definition.supertile import SuperTile
 from fabulous.fabric_definition.tile import Tile
 from fabulous.fabric_generator.gds_generator.steps.configmem_latches import (
@@ -306,7 +307,35 @@ def resumed_run_dir(run_tag: str | None, last_run: bool, runs_dir: Path) -> Path
     return max(runs, key=lambda run: run.stat().st_mtime) if runs else None
 
 
-def write_run_record(run_dir: Path, csv_path: Path, hdl_path: Path) -> None:
+def macro_configmem_files(tile: Tile | SuperTile, hdl_suffix: str) -> list[Path]:
+    """Return the ConfigMem csv and HDL files a tile macro is built from.
+
+    A supertile macro holds one ConfigMem per sub-tile, plus its own when it has
+    configuration bits. The bitstream spec reads each of their csvs.
+
+    Parameters
+    ----------
+    tile : Tile | SuperTile
+        The tile, or a supertile hardened as one macro.
+    hdl_suffix : str
+        The project's HDL file suffix, e.g. `.v`.
+
+    Returns
+    -------
+    list[Path]
+        Csv and HDL of each ConfigMem, empty for a macro without configuration bits.
+    """
+    members = [tile] if isinstance(tile, Tile) else [*tile.tiles, tile]
+    files = []
+    for member in members:
+        csv_path = config_mem_csv_path(member)
+        hdl_path = csv_path.with_suffix(hdl_suffix)
+        if configmem_files_of_build(csv_path, hdl_path):
+            files += [csv_path, hdl_path]
+    return files
+
+
+def write_run_record(run_dir: Path, files: list[Path]) -> None:
     """Record the ConfigMem files a run starts from in its run directory.
 
     Parameters
@@ -314,34 +343,31 @@ def write_run_record(run_dir: Path, csv_path: Path, hdl_path: Path) -> None:
     run_dir : Path
         The run directory, created if missing (LibreLane then starts a new run in
         it, as the record is no step directory).
-    csv_path : Path
-        The tile's `<tile>_ConfigMem.csv`.
-    hdl_path : Path
-        The tile's ConfigMem HDL.
+    files : list[Path]
+        The ConfigMem csv and HDL files of the tile macro.
     """
     run_dir.mkdir(parents=True, exist_ok=True)
-    record = {"sha256": {p.name: sha256(p) for p in (csv_path, hdl_path)}}
+    record = {"sha256": {p.name: sha256(p) for p in files}}
     (run_dir / RUN_RECORD_NAME).write_text(
         json.dumps(record, indent=1), encoding="utf-8", newline="\n"
     )
 
 
-def check_run_record(run_dir: Path, csv_path: Path, hdl_path: Path) -> bool:
+def check_run_record(run_dir: Path, files: list[Path]) -> list[Path]:
     """Check that the ConfigMem files are still the ones a resumed run started from.
 
     Parameters
     ----------
     run_dir : Path
         The run to resume or fork.
-    csv_path : Path
-        The tile's current `<tile>_ConfigMem.csv`.
-    hdl_path : Path
-        The tile's current ConfigMem HDL.
+    files : list[Path]
+        The tile macro's current ConfigMem csv and HDL files.
 
     Returns
     -------
-    bool
-        False when the run has no record (started by an older FABulous).
+    list[Path]
+        The files the run records no hash for (all of them when the run has no
+        record, started by an older FABulous).
 
     Raises
     ------
@@ -350,15 +376,15 @@ def check_run_record(run_dir: Path, csv_path: Path, hdl_path: Path) -> bool:
     """
     record = run_dir / RUN_RECORD_NAME
     if not record.exists():
-        return False
+        return list(files)
     recorded = json.loads(record.read_text(encoding="utf-8"))["sha256"]
-    for path in (csv_path, hdl_path):
-        if recorded.get(path.name) != sha256(path):
+    for path in files:
+        if path.name in recorded and recorded[path.name] != sha256(path):
             raise FlowException(
                 f"{path} changed since run {run_dir.name} started: its earlier steps "
                 "were built from the old file. Restore it or start a new run"
             )
-    return True
+    return [path for path in files if path.name not in recorded]
 
 
 def run_selection_with_record(
@@ -366,8 +392,7 @@ def run_selection_with_record(
     run_tag: str | None,
     last_run: bool,
     runs_dir: Path,
-    csv_path: Path,
-    hdl_path: Path,
+    files: list[Path],
 ) -> tuple[str | None, bool, str | None]:
     """Check a resumed run's ConfigMem record, or record the files of a new run.
 
@@ -381,10 +406,8 @@ def run_selection_with_record(
         Whether the newest run is selected.
     runs_dir : Path
         The tile flow's `runs` directory.
-    csv_path : Path
-        The tile's `<tile>_ConfigMem.csv`.
-    hdl_path : Path
-        The tile's ConfigMem HDL.
+    files : list[Path]
+        The tile macro's ConfigMem csv and HDL files.
 
     Returns
     -------
@@ -394,21 +417,22 @@ def run_selection_with_record(
     """
     source = resumed_run_dir(run_tag, last_run, runs_dir)
     if source is not None:
-        if not check_run_record(source, csv_path, hdl_path):
+        if unchecked := check_run_record(source, files):
             logger.warning(
-                f"Run {source.name} has no ConfigMem record (started by an older "
-                f"FABulous): {csv_path.name} is not checked against it"
+                f"Run {source.name} records no hash of "
+                f"{', '.join(p.name for p in unchecked)} (started by an older "
+                "FABulous): not checked against it"
             )
         if frm is None:
             return source.name, False, None
         fork_tag = new_run_tag()
-        write_run_record(runs_dir / fork_tag, csv_path, hdl_path)
+        write_run_record(runs_dir / fork_tag, files)
         return source.name, False, fork_tag
     if frm is not None or last_run:
         # no run to select: start_flow and LibreLane handle (or reject) these as before
         return run_tag, last_run, None
     tag = run_tag or new_run_tag()
-    write_run_record(runs_dir / tag, csv_path, hdl_path)
+    write_run_record(runs_dir / tag, files)
     return tag, False, None
 
 
@@ -445,27 +469,25 @@ def restored_on_failure(*paths: Path) -> Iterator[None]:
 
 
 def write_configmem_view(
-    final_views: Path, csv_path: Path, hdl_path: Path, report: dict | None
+    final_views: Path, files: list[Path], report: dict | None
 ) -> None:
-    """Copy the csv and ConfigMem HDL a tile was built from into its final views.
+    """Copy the csv and ConfigMem HDL files a tile was built from into its views.
 
     Parameters
     ----------
     final_views : Path
         The tile's `final_views` directory.
-    csv_path : Path
-        The `<tile>_ConfigMem.csv` of the build.
-    hdl_path : Path
-        The `<tile>_ConfigMem` HDL of the build.
+    files : list[Path]
+        The ConfigMem csv and HDL files of the build.
     report : dict | None
         The remap report, None when the order was not remapped in this build.
     """
     view = final_views / CONFIGMEM_VIEW
     view.mkdir(parents=True, exist_ok=True)
-    for path in (csv_path, hdl_path):
+    for path in files:
         shutil.copyfile(path, view / path.name)
     record = {
-        "sha256": {csv_path.name: sha256(csv_path), hdl_path.name: sha256(hdl_path)},
+        "sha256": {path.name: sha256(path) for path in files},
         "remap": report,
         "written": datetime.now(UTC).isoformat(timespec="seconds"),
     }
@@ -508,8 +530,8 @@ def configmem_files_of_build(csv_path: Path, hdl_path: Path) -> bool:
 
 
 def check_configmem_view(
-    tile_name: str, final_views: Path, csv_path: Path, hdl_path: Path
-) -> bool:
+    tile_name: str, final_views: Path, files: list[Path]
+) -> list[Path]:
     """Check that a tile macro was built from the tile's current ConfigMem files.
 
     Parameters
@@ -518,15 +540,15 @@ def check_configmem_view(
         The tile, for the error message.
     final_views : Path
         The tile macro's `final_views` directory.
-    csv_path : Path
-        The tile's current `<tile>_ConfigMem.csv` (the one the bitstream spec reads).
-    hdl_path : Path
-        The tile's current ConfigMem HDL.
+    files : list[Path]
+        The tile macro's current ConfigMem csv files (the ones the bitstream spec
+        reads) and HDL files.
 
     Returns
     -------
-    bool
-        False when the macro has no ConfigMem view (built before it existed).
+    list[Path]
+        The files the macro's record has no hash for (all of them when the macro has
+        no ConfigMem view, built before it existed).
 
     Raises
     ------
@@ -535,11 +557,11 @@ def check_configmem_view(
     """
     record_path = final_views / CONFIGMEM_VIEW / REPORT_NAME
     if not record_path.exists():
-        return False
+        return list(files)
     recorded = json.loads(record_path.read_text(encoding="utf-8"))["sha256"]
-    for path in (csv_path, hdl_path):
+    for path in files:
         current = sha256(path)
-        if recorded.get(path.name) != current:
+        if path.name in recorded and recorded[path.name] != current:
             raise FlowException(
                 f"Tile {tile_name}: {path} (sha256 {current}) differs from the "
                 f"{path.name} its macro was built from (sha256 "
@@ -547,29 +569,30 @@ def check_configmem_view(
                 f"spec and RTL from the macro's {CONFIGMEM_VIEW}/ files, or rebuild "
                 "the tile"
             )
-    return True
+    return [path for path in files if path.name not in recorded]
 
 
 def check_configmem_records(
-    macros: dict[str, tuple[Path, Path, Path]],
+    macros: dict[str, tuple[Path, list[Path]]],
     remap_enabled: Callable[[str], bool],
 ) -> list[str]:
     """Check the tile macros' ConfigMem records against the bitstream spec's files.
 
     Parameters
     ----------
-    macros : dict[str, tuple[Path, Path, Path]]
-        Per tile with configuration bits: its macro's `final_views`, and the csv and
-        ConfigMem HDL the bitstream spec reads.
+    macros : dict[str, tuple[Path, list[Path]]]
+        Per tile with configuration bits: its macro's `final_views`, and the csv
+        files the bitstream spec reads with their ConfigMem HDL.
     remap_enabled : Callable[[str], bool]
         Whether a tile's build config switches FABULOUS_CONFIGMEM_REMAP on. Asked only
-        for tiles whose macro has no record.
+        for tiles whose macro record lacks a file.
 
     Returns
     -------
     list[str]
-        Tiles built without the remap whose macro has no record (built before the
-        record existed): their frame-bit order is not checked.
+        Tiles built without the remap whose macro record lacks a file (built before
+        the record, or the record of each supertile sub-tile, existed): those files
+        are not checked.
 
     Raises
     ------
@@ -578,8 +601,8 @@ def check_configmem_records(
         no record.
     """
     unrecorded = []
-    for name, (final_views, csv_path, hdl_path) in macros.items():
-        if check_configmem_view(name, final_views, csv_path, hdl_path):
+    for name, (final_views, files) in macros.items():
+        if not check_configmem_view(name, final_views, files):
             continue
         if remap_enabled(name):
             record = final_views / CONFIGMEM_VIEW / REPORT_NAME
