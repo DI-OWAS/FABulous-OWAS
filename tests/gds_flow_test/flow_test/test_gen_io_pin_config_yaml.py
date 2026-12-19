@@ -211,7 +211,8 @@ class TestSerializeTilePorts:
         assert not any("UserCLK" in p for p in pins("NORTH") + pins("SOUTH"))
 
     def test_serialize_tile_ports_without_user_clk_out(self, mock_tile: Tile) -> None:
-        """Without UserCLKo only the UserCLK pin is left."""
+        """Without UserCLKo a one-slot spacer takes its place."""
+        kept = _serialize_tile_ports(mock_tile, user_clk_side=Side.WEST)
         result = _serialize_tile_ports(
             mock_tile, user_clk_side=Side.WEST, user_clk_out=False
         )
@@ -219,6 +220,9 @@ class TestSerializeTilePorts:
         all_pins = [p for side in result.values() for c in side for p in c["pins"]]
         assert "UserCLK" in all_pins
         assert "UserCLKo" not in all_pins
+        east = [c["pins"] for c in kept["EAST"]]
+        east[east.index(["UserCLKo"])] = [1]
+        assert [c["pins"] for c in result["EAST"]] == east
 
     def test_serialize_tile_ports_east_includes_frame_data_o(
         self, mock_tile: Tile
@@ -891,7 +895,8 @@ class TestUserCLKoAtExitEdge:
 
         pins = self._pins(supertile, fabric, tmp_path / "st.yaml")
         assert {"Tile_X0Y0_UserCLK", "Tile_X0Y1_UserCLK"} <= set(pins)
-        assert not any("UserCLKo" in p for p in pins)
+        assert not any("UserCLKo" in p for p in pins if isinstance(p, str))
+        assert pins.count(1) == 2
 
 
 class TestPinOrderConfigIntegration:

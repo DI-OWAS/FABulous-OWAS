@@ -63,13 +63,14 @@ def _serialize_tile_ports(
         Side.WEST.name: [],
     }
     # UserCLK enters on user_clk_side and UserCLKo leaves on the opposite side.
+    # A dropped UserCLKo leaves a one-slot spacer so every other pin keeps its
+    # position, and the tile still abuts views built with the pin.
     clk_pins = {
         user_clk_side.name: PinOrderConfig()([f"{prefix}UserCLK"]).to_dict(),
+        user_clk_side.opposite.name: PinOrderConfig()(
+            [f"{prefix}UserCLKo" if user_clk_out else 1]
+        ).to_dict(),
     }
-    if user_clk_out:
-        clk_pins[user_clk_side.opposite.name] = PinOrderConfig()(
-            [f"{prefix}UserCLKo"]
-        ).to_dict()
 
     for port in tile.getNorthSidePorts():
         if regex := port.get_port_regex(indexed=True, prefix=prefix):
@@ -192,11 +193,12 @@ def _serialize_supertile_ports(
                 config_payload[tile_key][side.name].append(
                     PinOrderConfig()([f"{tile_prefix}UserCLK"]).to_dict()
                 )
-            elif (
-                side == user_clk_side.opposite and tile.name not in user_clk_out_dropped
-            ):
+            elif side == user_clk_side.opposite:
+                user_clk_out = tile.name not in user_clk_out_dropped
                 config_payload[tile_key][side.name].append(
-                    PinOrderConfig()([f"{tile_prefix}UserCLKo"]).to_dict()
+                    PinOrderConfig()(
+                        [f"{tile_prefix}UserCLKo" if user_clk_out else 1]
+                    ).to_dict()
                 )
             if side == Side.NORTH:
                 config_payload[tile_key][side.name].append(

@@ -3,6 +3,7 @@
 
 import sys
 from decimal import Decimal
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,9 +11,13 @@ from pytest_mock import MockerFixture
 
 # Mock external dependencies BEFORE importing the module under test
 from fabulous.fabric_definition.define import PinSortMode, Side
+from fabulous.fabric_definition.supertile import SuperTile
+from fabulous.fabric_definition.tile import Tile
 from fabulous.fabric_generator.gds_generator.gen_io_pin_config_yaml import (
     GENERATED_HASH_KEY,
     PinOrderConfig,
+    _serialize_supertile_ports,
+    _serialize_tile_ports,
 )
 from fabulous.fabric_generator.gds_generator.helper import round_die_dimension
 from fabulous.fabric_generator.gds_generator.script.tile_io_place import (
@@ -22,6 +27,8 @@ from fabulous.fabric_generator.gds_generator.script.tile_io_place import (
     filter_pin_tracks_by_stride_and_distance,
     grid_to_tracks,
 )
+from fabulous.fabric_generator.parser.parse_csv import parse_port_line
+from tests.conftest import make_empty_tile
 
 if TYPE_CHECKING:
     from fabulous.fabric_generator.gds_generator.script.odb_protocol import odbBTermLike
@@ -203,6 +210,7 @@ class TestSegmentInfo:
         )
 
         assert seg_info.actual_pin_count == 3
+        assert seg_info.slot_count == 8
 
     def test_invalid_sort_mode(self) -> None:
         """Test error on invalid sort mode."""
@@ -1638,3 +1646,113 @@ class TestNormalTileSupertilePinAlignment:
                 f"tile_y={tile_y}, num_divisions={num_divisions}: "
                 f"EAST={east_idx} != WEST={west_idx}"
             )
+
+
+class TestUserCLKoSpacer:
+    """A dropped UserCLKo leaves a spacer, so no other pin moves."""
+
+    TRACKS = 80
+    STEP = 10.0
+    ORIGIN = 5.0
+    MIN_DISTANCE = 10.0
+
+    def _positions(
+        self, mocker: MockerFixture, config: dict, names: list[str]
+    ) -> dict[str, float]:
+        bterms = []
+        for name in names:
+            bterm = mocker.Mock()
+            bterm.getName.return_value = name
+            bterms.append(bterm)
+        plan = PinPlacementPlan(config, bterms, "both")
+        size = self.TRACKS * self.STEP
+        plan.allocate_tracks(
+            {side: (self.TRACKS, self.STEP, self.ORIGIN, size) for side in Side}
+        )
+        plan.ensure_min_distances(dict.fromkeys(Side, self.MIN_DISTANCE))
+        pin_tracks, errors = filter_pin_tracks_by_stride_and_distance(
+            plan,
+            dict.fromkeys(Side, self.STEP),
+            dict.fromkeys(Side, self.ORIGIN),
+            1.0,
+        )
+        assert errors == []
+        return {
+            f"{side.name}:{bterm.getName()}": coord
+            for side in Side
+            for segment, tracks in zip(
+                plan.segments_by_side[side], pin_tracks[side], strict=True
+            )
+            for coord, bterm in equally_spaced_sequence(segment.pin_entries, tracks)
+        }
+
+    @staticmethod
+    def _tile_names(
+        prefix: str = "", north: bool = True, south: bool = True
+    ) -> list[str]:
+        names = (
+            [f"{prefix}E1BEG[{i}]" for i in range(4)]
+            + [f"{prefix}W1END[{i}]" for i in range(4)]
+            + [f"{prefix}FrameData_O[{i}]" for i in range(8)]
+            + [f"{prefix}FrameData[{i}]" for i in range(8)]
+            + [f"{prefix}UserCLK"]
+        )
+        if north:
+            names += [f"{prefix}FrameStrobe_O[{i}]" for i in range(4)]
+        if south:
+            names += [f"{prefix}FrameStrobe[{i}]" for i in range(4)]
+        return names
+
+    @staticmethod
+    def _tile(name: str) -> Tile:
+        return make_empty_tile(name, parse_port_line("EAST,E1BEG,1,0,W1END,4")[0])
+
+    def test_tile_pins_keep_positions(self, mocker: MockerFixture) -> None:
+        """Only the UserCLKo pin differs between the kept and dropped tile."""
+        tile = self._tile("T")
+        names = self._tile_names()
+        kept = self._positions(
+            mocker,
+            {"X0Y0": _serialize_tile_ports(tile, user_clk_side=Side.WEST)},
+            [*names, "UserCLKo"],
+        )
+        dropped = self._positions(
+            mocker,
+            {
+                "X0Y0": _serialize_tile_ports(
+                    tile, user_clk_side=Side.WEST, user_clk_out=False
+                )
+            },
+            names,
+        )
+
+        assert kept.pop("EAST:UserCLKo")
+        assert dropped == kept
+
+    def test_supertile_pins_keep_positions(self, mocker: MockerFixture) -> None:
+        """Only the dropped subtile's UserCLKo pin differs in a supertile."""
+        top, bot = self._tile("ST_top"), self._tile("ST_bot")
+        top.partOfSuperTile = bot.partOfSuperTile = True
+        supertile = SuperTile(
+            name="ST", tileDir=Path(), tiles=[top, bot], tileMap=[[top], [bot]]
+        )
+        # The frame strobes only cross the supertile's own north and south edges.
+        names = self._tile_names("Tile_X0Y0_", south=False) + self._tile_names(
+            "Tile_X0Y1_", north=False
+        )
+        sides = dict.fromkeys([(0, 0), (0, 1)], Side.SOUTH)
+        kept = self._positions(
+            mocker,
+            _serialize_supertile_ports(supertile, "", sides, Side.WEST),
+            [*names, "Tile_X0Y0_UserCLKo", "Tile_X0Y1_UserCLKo"],
+        )
+        dropped = self._positions(
+            mocker,
+            _serialize_supertile_ports(
+                supertile, "", sides, Side.WEST, frozenset({"ST_top"})
+            ),
+            [*names, "Tile_X0Y1_UserCLKo"],
+        )
+
+        assert kept.pop("EAST:Tile_X0Y0_UserCLKo")
+        assert dropped == kept

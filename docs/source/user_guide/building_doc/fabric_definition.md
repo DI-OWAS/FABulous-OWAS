@@ -233,7 +233,7 @@ It is planned to remove these limitations in future versions of FABulous.
 
   - `UserCLKoAtExitEdge`, `[TRUE|FALSE]` (default `TRUE`)
 
-    With `FALSE`, a tile type whose every instance has no neighbour on the `UserCLKDirection` exit side gets no `UserCLKo` port and no `clk_buf`, so no output drives a wire nothing reads. Supertile subtiles count as their own types. A type with instances inside the fabric and at the exit edge keeps its port, so a tile type never splits into two variants.
+    With `FALSE`, a tile type whose every instance has no neighbour on the `UserCLKDirection` exit side gets no `UserCLKo` port and no `clk_buf`, so no output drives a wire nothing reads. Supertile subtiles count as their own types. A type with instances inside the fabric and at the exit edge keeps its port, so a tile type never splits into two variants. The generated IO pin order keeps an empty slot where `UserCLKo` was, so every other pin of the tile stays where it was and the tile still abuts views built with the port.
 
   - `PreserveListOrder`, `[TRUE|FALSE]` (default `FALSE`)
 
