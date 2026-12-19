@@ -85,10 +85,16 @@ foreach net [get_nets *] {
         continue
     }
     if { $driver eq "" } {
-        # an input-port net is left to repair_design (which buffers at the port), power nets to nobody
-        if { [llength [get_ports -quiet -of_objects $net -filter "direction == input"]] == 0 } {
-            lappend excluded $net
+        # an input-port net is left to repair_design (which buffers at the port), power nets to nobody;
+        # odb terms, as OpenSTA's port direction query crashes on the power ports
+        set input_port 0
+        set odb_net [sta::sta_to_db_net $net]
+        if { [$odb_net getSigType] ni {POWER GROUND} } {
+            foreach bterm [$odb_net getBTerms] {
+                if { [$bterm getIoType] eq "INPUT" } { set input_port 1 }
+            }
         }
+        if { !$input_port } { lappend excluded $net }
         continue
     }
     set driver [lindex $driver 0]
