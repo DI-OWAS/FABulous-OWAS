@@ -1,5 +1,6 @@
 """Tests for the clock via array script (pure geometry and wire rewrite)."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -13,13 +14,17 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     Rewrite,
     ViaArray,
     ViaOp,
+    box_gap,
     box_spacing,
     centre_in_pin,
     column_enclosure,
+    cut_boxes,
     jog,
+    max_cuts,
     nearest_centre,
     notch_fill,
     overlaps,
+    pin_columns,
     sweep,
     touches,
     widen,
@@ -720,3 +725,102 @@ def test_box_spacing_rejects_two_widths_table() -> None:
     """A TWOWIDTHS table is not read, so the check refuses to guess."""
     with pytest.raises(SystemExit, match="TWOWIDTHS"):
         box_spacing(_spacing_layer(two_widths=True), (0, 0, 7340, 2390))
+
+
+# sg13cmos5l_buf_16 output pin X in DBU (LEF, cell frame): 6 full-height fingers,
+# 2 short finger pairs, the bars joining them
+BUF16_X = [
+    (7910, 2200, 8170, 3160),
+    (5870, 1050, 8170, 1220),
+    (7910, 610, 8170, 1220),
+    (2810, 2200, 8170, 2360),
+    (6890, 2200, 7150, 3160),
+    (6890, 610, 7150, 1220),
+    (5870, 610, 6130, 3160),
+    (4850, 610, 5110, 3160),
+    (3830, 610, 4090, 3160),
+    (2810, 610, 3070, 3160),
+    (1790, 1520, 3070, 1850),
+    (1790, 610, 2050, 3160),
+    (770, 2200, 2050, 2360),
+    (770, 610, 1030, 3160),
+]
+# Via1 cut spacing and manufacturing grid of sg13cmos5l (DBU)
+CUT_SPACE = 220
+GRID = 5
+
+
+@pytest.mark.parametrize(
+    ("shape", "expected"),
+    [
+        ((770, 610, 1030, 3160), 5),  # full finger, 2.55 um
+        ((6890, 2200, 7150, 3160), 2),  # short upper finger
+        ((6890, 610, 7150, 1220), 1),  # short lower finger
+        ((1790, 1520, 3070, 1850), 1),  # 0.33 um bar
+        ((2810, 2200, 8170, 2360), 0),  # 0.16 um bar
+        ((0, 0, 150, 3000), 0),  # narrower than a cut with its enclosure
+    ],
+)
+def test_max_cuts(via1: ViaArray, shape: tuple, expected: int) -> None:
+    """Cuts that fit a shape with the bottom enclosure, along the column."""
+    assert max_cuts(via1, shape) == expected
+
+
+def test_cut_boxes_centred(via1: ViaArray) -> None:
+    """An even column straddles its centre on the cut pitch."""
+    assert cut_boxes(via1, (1000, 1000)) == [
+        (905, 665, 1095, 855),
+        (905, 1145, 1095, 1335),
+    ]
+
+
+def test_pin_columns_on_buf16_fingers(via1: ViaArray) -> None:
+    """Every finger but the one with the router's column gets one, as tall as fits."""
+    main = (3960, 1680)
+    cols = pin_columns(via1, main, BUF16_X, CUT_SPACE, GRID)
+    centres = {c for _, c in cols}
+    full = {(x, 1885) for x in (900, 1920, 2940, 4980, 6000)}
+    assert full <= centres
+    assert (3960, 1885) not in centres
+    assert all(col.cuts == 5 for col, c in cols if c in full)
+    # short fingers and the 0.33 um bar get what fits, thin bars nothing
+    assert {(c, col.cuts) for col, c in cols if c not in full} == {
+        ((7020, 2680), 2),
+        ((8040, 2680), 2),
+        ((7020, 915), 1),
+        ((8040, 915), 1),
+        ((2430, 1685), 1),
+    }
+    cuts = cut_boxes(via1, main) + [b for col, c in cols for b in cut_boxes(col, c)]
+    for i, a in enumerate(cuts):
+        assert all(box_gap(a, b) >= CUT_SPACE for b in cuts[i + 1 :])
+
+
+def test_rewrite_pin_columns_strap(via1: ViaArray) -> None:
+    """Extra columns are paths of their own; a strap joins all upper pads."""
+    ops = [
+        PathOp("Metal1"),
+        PointOp(3960, 1680, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal2"),
+        PointOp(3960, 1680, None),
+        PointOp(3960, 3000, None),
+    ]
+    extra = [
+        (replace(via1, cuts=5), (900, 1885)),
+        (replace(via1, cuts=5), (6000, 1885)),
+    ]
+    rw = Rewrite({"Via1_XY": via1}, {2: (3960, 1680)}, {}, RULES, columns={2: extra})
+    calls = rw.run(ops)
+    assert ("addVia", "fabulous_via1Array_5x1") in calls
+    i = calls.index(("addPoint", 900, 1885))
+    assert calls[i - 1 : i + 2] == [
+        ("newPath", "Metal1", "FIXED"),
+        ("addPoint", 900, 1885),
+        ("addVia", "fabulous_via1Array_5x1"),
+    ]
+    # Metal2 pads: column x half 100, 5 cuts y half 1105 (main 2 cuts: 385)
+    assert rw.straps == [("Metal2", (800, 780, 6100, 2990))]
+    assert rw.count["pin columns"] == 2
+    assert rw.count["pin column cuts"] == 10
+    _assert_rects_on_one_point_paths(calls)

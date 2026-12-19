@@ -11,16 +11,36 @@ from fabulous.fabric_generator.gds_generator.steps.physical_opt import (
 
 
 @pytest.mark.parametrize(
-    ("widen", "sweep", "hull", "expected"),
+    ("widen", "sweep", "hull", "flags", "expected"),
     [
-        ([], [], [], []),
-        (["Metal2", "Metal4"], [], [], ["--widen", "Metal2", "--widen", "Metal4"]),
-        (["Metal4"], ["Metal2"], [], ["--widen", "Metal4", "--sweep", "Metal2"]),
+        ([], [], [], (False, False), []),
+        (
+            ["Metal2", "Metal4"],
+            [],
+            [],
+            (False, False),
+            ["--widen", "Metal2", "--widen", "Metal4"],
+        ),
+        (
+            ["Metal4"],
+            ["Metal2"],
+            [],
+            (False, False),
+            ["--widen", "Metal4", "--sweep", "Metal2"],
+        ),
         (
             ["Metal4"],
             ["Metal2"],
             ["Metal2"],
+            (False, False),
             ["--widen", "Metal4", "--sweep", "Metal2", "--hull", "Metal2"],
+        ),
+        (
+            ["Metal4"],
+            [],
+            [],
+            (True, True),
+            ["--widen", "Metal4", "--sweep-inner", "--pin-columns"],
         ),
     ],
 )
@@ -31,9 +51,10 @@ def test_get_command(
     widen: list[str],
     sweep: list[str],
     hull: list[str],
+    flags: tuple[bool, bool],
     expected: list[str],
 ) -> None:
-    """Ports, cut count and the layers to widen, sweep or hull reach the script."""
+    """Ports, cut count, the widen, sweep and hull layers and the flags reach it."""
     mocker.patch(
         "librelane.steps.odb.OdbpyStep.get_command",
         return_value=["python", "script.py"],
@@ -44,6 +65,8 @@ def test_get_command(
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=widen,
         FABULOUS_CLOCK_VIA_ARRAY_SWEEP=sweep,
         FABULOUS_CLOCK_VIA_ARRAY_HULL=hull,
+        FABULOUS_CLOCK_VIA_ARRAY_SWEEP_INNER=flags[0],
+        FABULOUS_CLOCK_VIA_ARRAY_PIN_COLUMNS=flags[1],
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=True,
     )
     step = FABulousClockViaArray(config, mock_state)
@@ -76,6 +99,8 @@ def test_get_command_needs_ports(
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=[],
         FABULOUS_CLOCK_VIA_ARRAY_SWEEP=[],
         FABULOUS_CLOCK_VIA_ARRAY_HULL=[],
+        FABULOUS_CLOCK_VIA_ARRAY_SWEEP_INNER=False,
+        FABULOUS_CLOCK_VIA_ARRAY_PIN_COLUMNS=False,
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=True,
     )
     step = FABulousClockViaArray(config, mock_state)
@@ -103,6 +128,8 @@ def test_get_command_needs_fixed_aware_routing(
         FABULOUS_CLOCK_VIA_ARRAY_WIDEN=[],
         FABULOUS_CLOCK_VIA_ARRAY_SWEEP=[],
         FABULOUS_CLOCK_VIA_ARRAY_HULL=[],
+        FABULOUS_CLOCK_VIA_ARRAY_SWEEP_INNER=False,
+        FABULOUS_CLOCK_VIA_ARRAY_PIN_COLUMNS=False,
         FABULOUS_DRT_REPAIR_ROUTING_LAYERS=repair,
     )
     step = FABulousClockViaArray(config, mock_state)
