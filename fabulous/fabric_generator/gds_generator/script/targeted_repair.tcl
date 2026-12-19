@@ -37,6 +37,8 @@ if { [info exists ::env(FABULOUS_TARGETED_REPAIR_SLEW_LIMIT)] } {
 } else {
     set slew_limit [expr {$::env(MAX_TRANSITION_CONSTRAINT) * (1.0 - $::env(DESIGN_REPAIR_MAX_SLEW_PCT) / 100.0)}]
 }
+set use_repair_design [expr {[info exists ::env(FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN)] \
+    && $::env(FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN)}]
 # nets matching this are buffered even when their driver has an upsize entry; unset matches nothing
 set buffer_nets_rx {^$}
 if { [info exists ::env(FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX)] } {
@@ -73,16 +75,29 @@ proc skipped_cell { ref patterns } {
 set area_before [rsz::design_area]
 set cells_before [llength [get_cells *]]
 
-# Nets without a driving cell pin (port-driven, power) are left to the driver outside.
+# The upsize/buffer repair needs a driving cell pin; repair_design also handles input-port nets.
 set selected {}
+set excluded {}
 foreach net [get_nets *] {
-    if { [regexp $dont_touch_rx [get_full_name $net]] } { continue }
     set driver [get_pins -quiet -of_objects $net -filter "direction == output"]
-    if { $driver eq "" } { continue }
+    if { [regexp $dont_touch_rx [get_full_name $net]] } {
+        lappend excluded $net
+        continue
+    }
+    if { $driver eq "" } {
+        # an input-port net is left to repair_design (which buffers at the port), power nets to nobody
+        if { [llength [get_ports -quiet -of_objects $net -filter "direction == input"]] == 0 } {
+            lappend excluded $net
+        }
+        continue
+    }
     set driver [lindex $driver 0]
     set inst [get_cells -of_objects $driver]
-    if { [regexp $dont_touch_rx [get_full_name $inst]] } { continue }
-    if { [skipped_cell [get_property $inst ref_name] $skip_cells] } { continue }
+    if { [regexp $dont_touch_rx [get_full_name $inst]] \
+        || [skipped_cell [get_property $inst ref_name] $skip_cells] } {
+        lappend excluded $net
+        continue
+    }
     set fanout [llength [get_pins -quiet -of_objects $net -filter "direction == input"]]
     foreach port [get_ports -quiet -of_objects $net] {
         if { [get_property $port direction] eq "output" } { incr fanout }
@@ -98,6 +113,15 @@ puts "targeted repair: slew limit [format %.3f $slew_limit] ns, fanout limit $ma
 
 set resized 0
 set buffered 0
+if { $use_repair_design } {
+    # OpenROAD repairs slew, cap and fanout (load splitting) of every net the filters above let through;
+    # its slew target is the selection limit, as the estimate falls short of the routed slew
+    foreach net $excluded { set_dont_touch $net }
+    set slew_margin [expr {100.0 * (1.0 - $slew_limit / $::env(MAX_TRANSITION_CONSTRAINT))}]
+    repair_design -verbose -slew_margin $slew_margin -cap_margin $::env(DESIGN_REPAIR_MAX_CAP_PCT)
+    foreach net $excluded { unset_dont_touch $net }
+    set selected {}
+}
 foreach entry $selected {
     lassign $entry net driver inst fanout slew
     set ref [get_property $inst ref_name]

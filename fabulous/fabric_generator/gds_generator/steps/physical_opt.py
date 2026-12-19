@@ -800,6 +800,7 @@ _TARGETED_REPAIR_DESIGN_VARS = [
         "DESIGN_REPAIR_TIE_FANOUT",
         "DESIGN_REPAIR_TIE_SEPARATION",
         "DESIGN_REPAIR_MAX_SLEW_PCT",
+        "DESIGN_REPAIR_MAX_CAP_PCT",
     }
 ]
 
@@ -868,6 +869,15 @@ class FABulousTargetedRepair(ResizerStep):
                 units="ns",
             ),
             Variable(
+                "FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN",
+                bool,
+                "Repair with OpenROAD `repair_design` instead of the upsize table and "
+                "the single buffer: it also splits high-fanout nets. Every net the "
+                "filters let through can be repaired, all others are dont-touch, and "
+                "the slew target is `FABULOUS_TARGETED_REPAIR_SLEW_LIMIT`.",
+                default=False,
+            ),
+            Variable(
                 "FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX",
                 Optional[str],  # noqa: UP045 librelane issue
                 "Regular expression of net names that are repaired with a buffer, "
@@ -903,6 +913,9 @@ class FABulousTargetedRepair(ResizerStep):
         ]
         env["FABULOUS_TARGETED_REPAIR_SKIP_CELLS"] = " ".join(
             self.config["FABULOUS_TARGETED_REPAIR_SKIP_CELLS"]
+        )
+        env["FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN"] = (
+            "1" if self.config["FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN"] else "0"
         )
         for name in (
             "FABULOUS_TARGETED_REPAIR_SLEW_LIMIT",
