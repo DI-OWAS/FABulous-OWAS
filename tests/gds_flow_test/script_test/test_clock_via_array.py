@@ -136,6 +136,18 @@ def test_sweep(
     assert sweep(p0, p1, (100, 865)) == expected
 
 
+def _assert_rects_on_one_point_paths(calls: list[tuple]) -> None:
+    """Every RECT starts its own path, right after that path's only point.
+
+    The detailed router anchors a RECT at the first point of its path segment, DEF and
+    the stream-outs at the point before the RECT: only here are the two the same.
+    """
+    for i, call in enumerate(calls):
+        if call[0] == "addRect":
+            assert [c[0] for c in calls[i - 2 : i]] == ["newPath", "addPoint"], i
+            assert call[1:3] == (0, 0), call
+
+
 def _stack_ops() -> list:
     """Router-style stack: M1 pin -> Via1 -> M2 -> M2 patch -> M2 run -> TopVia."""
     return [
@@ -166,10 +178,18 @@ def test_rewrite_stack(via1: ViaArray) -> None:
         ("addPoint", 160, 1000),  # back to the router's point on Metal2
     ]
     # the Metal2 run is patched to the pad width, the patch-only path is gone
-    assert ("addRect", -105, -2105, 105, 105) in calls
-    assert sum(c[0] == "newPath" for c in calls) == 3
+    assert calls[-6:] == [
+        ("newPath", "Metal2", "FIXED"),
+        ("addPoint", 55, 895),  # the jog back from the array to the router's point
+        ("addRect", 0, 0, 305, 210),
+        ("newPath", "Metal2", "FIXED"),
+        ("addPoint", 55, 895),  # the run up to Via2
+        ("addRect", 0, 0, 210, 2210),
+    ]
+    assert sum(c[0] == "newPath" for c in calls) == 5
+    _assert_rects_on_one_point_paths(calls)
     # a via without an array passes through, every path is FIXED for the router
-    assert calls[-1] == ("addTechVia", "Via2_YX")
+    assert ("addTechVia", "Via2_YX") in calls
     assert {c[2] for c in calls if c[0] == "newPath"} == {"FIXED"}
     assert rw.count == {
         "vias": 1,
@@ -215,10 +235,13 @@ def test_rewrite_raises_pad_to_min_width() -> None:
     rw = Rewrite({"TopVia1EWNS": top_via}, {2: (0, 0)}, {}, RULES)
     calls = rw.run(ops)
     # Metal4 pad 620 wide is legal, TopMetal1 pad 1260 wide becomes 1640
-    assert calls[-2:] == [
+    assert calls[-4:] == [
         ("addVia", "fabulous_viaTop1Array_2x1"),
-        ("addRect", -820, -1050, 820, 1050),
+        ("newPath", "TopMetal1", "FIXED"),
+        ("addPoint", -820, -1050),
+        ("addRect", 0, 0, 1640, 2100),
     ]
+    _assert_rects_on_one_point_paths(calls)
     assert rw.count["pads raised to min width"] == 1
 
 
@@ -350,8 +373,14 @@ def test_rewrite_sweeps_jog(via1: ViaArray) -> None:
         {"Metal2": via1.pad_half("Metal2")},
     )
     calls = rw.run(ops)
-    # the router's 480 jog: pad (100 x 385 half) swept from x 6720 to 7200
-    assert ("addRect", -580, -385, 100, 385) in calls
+    # the router's 480 jog: pad (100 x 385 half) swept from x 6720 to 7200, drawn on
+    # its own path (inline after (7200, 0) the router read it at x 6140-6820)
+    assert calls[-3:] == [
+        ("newPath", "Metal2", "FIXED"),
+        ("addPoint", 6620, -385),
+        ("addRect", 0, 0, 680, 770),
+    ]
+    _assert_rects_on_one_point_paths(calls)
     assert rw.count["segments swept"] == 2
     assert "notches filled" not in rw.count
 
