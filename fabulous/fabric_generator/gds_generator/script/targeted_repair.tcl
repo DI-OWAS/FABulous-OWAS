@@ -32,7 +32,16 @@ if { $::env(DESIGN_REPAIR_BUFFER_OUTPUT_PORTS) } {
 }
 
 set max_fanout $::env(FABULOUS_TARGETED_REPAIR_MAX_FANOUT)
-set slew_limit [expr {$::env(MAX_TRANSITION_CONSTRAINT) * (1.0 - $::env(DESIGN_REPAIR_MAX_SLEW_PCT) / 100.0)}]
+if { [info exists ::env(FABULOUS_TARGETED_REPAIR_SLEW_LIMIT)] } {
+    set slew_limit $::env(FABULOUS_TARGETED_REPAIR_SLEW_LIMIT)
+} else {
+    set slew_limit [expr {$::env(MAX_TRANSITION_CONSTRAINT) * (1.0 - $::env(DESIGN_REPAIR_MAX_SLEW_PCT) / 100.0)}]
+}
+# nets matching this are buffered even when their driver has an upsize entry; unset matches nothing
+set buffer_nets_rx {^$}
+if { [info exists ::env(FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX)] } {
+    set buffer_nets_rx $::env(FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX)
+}
 set dont_touch_rx $::env(RSZ_DONT_TOUCH_RX)
 set skip_cells $::env(FABULOUS_TARGETED_REPAIR_SKIP_CELLS)
 set upsize [dict create {*}$::env(FABULOUS_TARGETED_REPAIR_UPSIZE)]
@@ -93,7 +102,7 @@ foreach entry $selected {
     lassign $entry net driver inst fanout slew
     set ref [get_property $inst ref_name]
     set name [get_full_name $inst]
-    if { [dict exists $upsize $ref] } {
+    if { [dict exists $upsize $ref] && ![regexp $buffer_nets_rx [get_full_name $net]] } {
         replace_cell $inst [dict get $upsize $ref]
         puts "targeted repair: resize $name $ref -> [dict get $upsize $ref] (fanout $fanout, slew [format %.3f $slew])"
         incr resized

@@ -811,12 +811,15 @@ class FABulousTargetedRepair(ResizerStep):
     An alternative to `OpenROAD.RepairDesignPostGPL` for tiles where `repair_design`
     changes too much: it cannot be limited to selected nets and buffers every net
     above the liberty `default_max_fanout`. This step selects the nets whose driver
-    slew exceeds `MAX_TRANSITION_CONSTRAINT` less `DESIGN_REPAIR_MAX_SLEW_PCT`, or
-    whose fanout exceeds `FABULOUS_TARGETED_REPAIR_MAX_FANOUT`. It never touches
+    slew exceeds `FABULOUS_TARGETED_REPAIR_SLEW_LIMIT` (by default
+    `MAX_TRANSITION_CONSTRAINT` less `DESIGN_REPAIR_MAX_SLEW_PCT`), or whose fanout
+    exceeds `FABULOUS_TARGETED_REPAIR_MAX_FANOUT`. It never touches
     `RSZ_DONT_TOUCH_RX` matches, nets without a driving cell pin and drivers in
     `FABULOUS_TARGETED_REPAIR_SKIP_CELLS`. Each selected driver is swapped by
     `FABULOUS_TARGETED_REPAIR_UPSIZE`, or else gets one
-    `FABULOUS_TARGETED_REPAIR_BUFFER` after it. Placement is legalised afterwards.
+    `FABULOUS_TARGETED_REPAIR_BUFFER` after it; nets matching
+    `FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX` always get the buffer. Placement is
+    legalised afterwards.
     """
 
     id = "FABulous.TargetedRepair"
@@ -854,6 +857,23 @@ class FABulousTargetedRepair(ResizerStep):
                 "configuration latches or cells that are already strong).",
                 default=[],
             ),
+            Variable(
+                "FABULOUS_TARGETED_REPAIR_SLEW_LIMIT",
+                Optional[Decimal],  # noqa: UP045 librelane issue
+                "Driver slew above which a net is repaired. Unset: "
+                "`MAX_TRANSITION_CONSTRAINT` less `DESIGN_REPAIR_MAX_SLEW_PCT`. Set it "
+                "lower where the placement or global-route estimate falls short of the "
+                "routed slew.",
+                default=None,
+                units="ns",
+            ),
+            Variable(
+                "FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX",
+                Optional[str],  # noqa: UP045 librelane issue
+                "Regular expression of net names that are repaired with a buffer, "
+                "never by upsizing: long wires a stronger driver cell cannot fix.",
+                default=None,
+            ),
         ]
     )
 
@@ -884,17 +904,24 @@ class FABulousTargetedRepair(ResizerStep):
         env["FABULOUS_TARGETED_REPAIR_SKIP_CELLS"] = " ".join(
             self.config["FABULOUS_TARGETED_REPAIR_SKIP_CELLS"]
         )
+        for name in (
+            "FABULOUS_TARGETED_REPAIR_SLEW_LIMIT",
+            "FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX",
+        ):
+            if self.config[name] is not None:
+                env[name] = str(self.config[name])
         return env
 
 
 @Step.factory.register()
 class FABulousTargetedRepairPostGRT(FABulousTargetedRepair):
-    """Repair slew and fanout of selected nets after global routing.
+    """Repair slew of selected nets after global routing.
 
-    Same selection and repair as `FABulous.TargetedRepair`, but the driver slews come
-    from global-route parasitics, so nets that only become long once routed are
-    selected too. Global routing is rerun before the estimate and after legalisation,
-    as `OpenROAD.RepairDesignPostGRT` does.
+    Same repair as `FABulous.TargetedRepair`, but nets are selected by slew only and
+    the driver slews come from global-route parasitics, so nets that only become long
+    once routed are selected too. The fanout rule already ran after placement. Global
+    routing is rerun before the estimate and after legalisation, as
+    `OpenROAD.RepairDesignPostGRT` does.
     """
 
     id = "FABulous.TargetedRepairPostGRT"

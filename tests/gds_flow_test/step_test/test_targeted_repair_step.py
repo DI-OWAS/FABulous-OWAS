@@ -1,5 +1,7 @@
 """Tests for the FABulousTargetedRepair step."""
 
+from decimal import Decimal
+
 import pytest
 from librelane.config.config import Config
 from librelane.state.state import State
@@ -18,7 +20,10 @@ _SETTINGS = {
     "FABULOUS_TARGETED_REPAIR_UPSIZE": {"inv_1": "inv_4", "mux2_1": "mux2_2"},
     "FABULOUS_TARGETED_REPAIR_BUFFER": "buf_4/A/X",
     "FABULOUS_TARGETED_REPAIR_SKIP_CELLS": ["latch", "buf_*"],
+    "FABULOUS_TARGETED_REPAIR_SLEW_LIMIT": None,
+    "FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX": None,
 }
+_BUFFER_NETS_RX = r"switch_matrix\.[NS][24]BEG"
 
 
 def _step(config: Config, state: State) -> FABulousTargetedRepair:
@@ -40,6 +45,22 @@ def test_prepare_env(
         "FABULOUS_TARGETED_REPAIR_BUFFER": "buf_4/A/X",
         "FABULOUS_TARGETED_REPAIR_SKIP_CELLS": "latch buf_*",
     }
+
+
+def test_prepare_env_optional_settings(
+    mock_config: Config, mock_state: State, mocker: MockerFixture
+) -> None:
+    """Slew limit and buffer-net regex reach the script only when set."""
+    mocker.patch("librelane.steps.openroad.OpenROADStep.prepare_env", return_value={})
+    settings = {
+        **_SETTINGS,
+        "FABULOUS_TARGETED_REPAIR_SLEW_LIMIT": Decimal("0.4"),
+        "FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX": _BUFFER_NETS_RX,
+    }
+    step = _step(mock_config.copy(**settings), mock_state)
+    env = step.prepare_env({}, mock_state)
+    assert env["FABULOUS_TARGETED_REPAIR_SLEW_LIMIT"] == "0.4"
+    assert env["FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX"] == _BUFFER_NETS_RX
 
 
 @pytest.mark.parametrize(
