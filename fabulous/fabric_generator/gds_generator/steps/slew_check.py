@@ -86,8 +86,9 @@ class FABulousFunctionalMaxCapViolations(_FunctionalViolationsRun, TimingViolati
 class FABulousFunctionalMaxFanoutViolations(_FunctionalViolationsRun, TimingViolations):
     """Fail on max-fanout violations of the functional nets of a tile.
 
-    As `FABulous.FunctionalMaxSlewViolations`, for the fanout limits (the lower of the
-    SDC and the liberty `default_max_fanout`).
+    As `FABulous.FunctionalMaxSlewViolations`, for fanout above
+    `MAX_FANOUT_CONSTRAINT`. The liberty `default_max_fanout` does not count: no SDC
+    can raise it, so a tile that needs the stricter limit sets the constraint to it.
     """
 
     id = "FABulous.FunctionalMaxFanoutViolations"

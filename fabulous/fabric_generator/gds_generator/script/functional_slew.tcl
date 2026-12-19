@@ -55,6 +55,17 @@ write_metric_int "design__functional_max_slew_violation__count__corner:$corner_n
     [functional_slew_count slew [sta::check_slew_limits NULL 1 $functional_slew_corner max]]
 write_metric_int "design__functional_max_cap_violation__count__corner:$corner_name" \
     [functional_slew_count cap [sta::check_capacitance_limits NULL 1 $functional_slew_corner max]]
-# fanout limits have no corner; counted per corner so each checker reads the same metric shape
+# Fanout is checked against MAX_FANOUT_CONSTRAINT (the SDC limit) alone: OpenSTA's own check also applies the
+# liberty default_max_fanout, which no SDC can raise. No corner; counted per corner for the same metric shape.
+set functional_slew_fanout_drivers {}
+foreach net [get_nets *] {
+    set driver [get_pins -quiet -of_objects $net -filter "direction == output"]
+    if { $driver eq "" } { continue }
+    set fanout [llength [get_pins -quiet -of_objects $net -filter "direction == input"]]
+    foreach port [get_ports -quiet -of_objects $net] {
+        if { [get_property $port direction] eq "output" } { incr fanout }
+    }
+    if { $fanout > $::env(MAX_FANOUT_CONSTRAINT) } { lappend functional_slew_fanout_drivers [lindex $driver 0] }
+}
 write_metric_int "design__functional_max_fanout_violation__count__corner:$corner_name" \
-    [functional_slew_count fanout [sta::check_fanout_limits NULL 1 max]]
+    [functional_slew_count fanout $functional_slew_fanout_drivers]

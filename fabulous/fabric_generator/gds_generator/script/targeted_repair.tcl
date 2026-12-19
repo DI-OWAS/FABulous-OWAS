@@ -115,6 +115,11 @@ foreach net [get_nets *] {
     set slew [driver_slew $driver]
     # After global routing only the routed slew counts: the fanout rule already ran after placement.
     set over_fanout [expr {!$after_grt && $fanout > $max_fanout}]
+    # before placement only the fanout limit is meaningful: repair_design may not touch nets within it
+    if { $before_placement && !$over_fanout } {
+        lappend excluded $net
+        continue
+    }
     if { $slew > $slew_limit || $over_fanout } {
         lappend selected [list $net $driver $inst $fanout $slew]
     }
