@@ -13,11 +13,13 @@ set_dont_touch_objects
 
 source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
 set after_grt [info exists ::env(FABULOUS_TARGETED_REPAIR_AFTER_GRT)]
+# FABulous.TargetedRepairPrePlace: unplaced cells, no wire estimate, so only fanout (and pin-load) limits act
+set before_placement [info exists ::env(FABULOUS_TARGETED_REPAIR_BEFORE_PLACEMENT)]
 if { $after_grt } {
     # FABulous.TargetedRepairPostGRT: rerun global routing so the estimate sees the current routes
     source $::env(SCRIPTS_DIR)/openroad/common/grt.tcl
     estimate_parasitics -global_routing
-} else {
+} elseif { !$before_placement } {
     estimate_parasitics -placement
 }
 
@@ -39,6 +41,9 @@ if { [info exists ::env(FABULOUS_TARGETED_REPAIR_SLEW_LIMIT)] } {
 }
 set use_repair_design [expr {[info exists ::env(FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN)] \
     && $::env(FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN)}]
+if { $before_placement && !$use_repair_design } {
+    error "targeted repair: before placement only FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN can repair"
+}
 # nets matching this are buffered even when their driver has an upsize entry; unset matches nothing
 set buffer_nets_rx {^$}
 if { [info exists ::env(FABULOUS_TARGETED_REPAIR_BUFFER_NETS_RX)] } {
@@ -167,7 +172,10 @@ if { $::env(DESIGN_REPAIR_TIE_FANOUT) } {
 
 report_floating_nets -verbose
 
-source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl
+# before placement the global placer places the new buffers
+if { !$before_placement } {
+    source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl
+}
 
 unset_dont_touch_objects
 
@@ -175,7 +183,7 @@ source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
 if { $after_grt } {
     # routes for the new and moved cells, as LibreLane's repair_design_postgrt.tcl
     source $::env(SCRIPTS_DIR)/openroad/common/grt.tcl
-} else {
+} elseif { !$before_placement } {
     estimate_parasitics -placement
 }
 

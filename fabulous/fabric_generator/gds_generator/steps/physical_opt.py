@@ -951,3 +951,25 @@ class FABulousTargetedRepairPostGRT(FABulousTargetedRepair):
         env = super().prepare_env(env, state)
         env["FABULOUS_TARGETED_REPAIR_AFTER_GRT"] = "1"
         return env
+
+
+@Step.factory.register()
+class FABulousTargetedRepairPrePlace(FABulousTargetedRepair):
+    """Repair fanout of the filtered nets before global placement.
+
+    Same filters as `FABulous.TargetedRepair` in its repair_design mode
+    (FABULOUS_TARGETED_REPAIR_USE_REPAIR_DESIGN), run on the unplaced netlist: without
+    wires only the fanout and pin-load limits act, and the global placer places the
+    load-splitting buffers with the rest of the design instead of legalisation
+    squeezing them in next to their drivers. Slew repair stays with the placed and
+    routed variants.
+    """
+
+    id = "FABulous.TargetedRepairPrePlace"
+    name = "Targeted Repair (Pre-Placement)"
+
+    def prepare_env(self, env: dict, state: object) -> dict:
+        """Select the unplaced mode in the shared script."""
+        env = super().prepare_env(env, state)
+        env["FABULOUS_TARGETED_REPAIR_BEFORE_PLACEMENT"] = "1"
+        return env
