@@ -28,18 +28,6 @@ from librelane.scripts.odbpy.reader import click_odb
 
 from fabulous.fabric_generator.gds_generator.script.odb_protocol import OdbReaderLike
 
-
-def _destroy(kind, obj):  # noqa: ANN001, ANN202
-    """Destroy an odb object (SWIG: static destroy as dbX.destroy or dbX_destroy)."""
-    fn = getattr(getattr(odb, kind), "destroy", None) or getattr(odb, f"{kind}_destroy")
-    fn(obj)
-
-
-def _create_inst(block, master, name):  # noqa: ANN001, ANN202
-    fn = getattr(odb.dbInst, "create", None) or odb.dbInst_create
-    return fn(block, master, name)
-
-
 CLOCK_PASS_SUFFIX = "clk_pass_buf"
 
 
@@ -168,8 +156,8 @@ def main(
                     f"clock_pass_through: {replace_with} has no pin {missing} of "
                     f"{old_name} ({old}): their nets would lose their connection"
                 )
-            _destroy("dbInst", inst)
-            new = _create_inst(block, master, name)
+            odb.dbInst.destroy(inst)
+            new = odb.dbInst.create(block, master, name)
             for it in new.getITerms():
                 net = nets.get(it.getMTerm().getName())
                 if net is not None:
@@ -195,10 +183,10 @@ def main(
         name, master = inst.getName(), inst.getMaster().getName()
         a.disconnect()
         x.disconnect()
-        _destroy("dbInst", inst)
+        odb.dbInst.destroy(inst)
         out_name = net_out.getName()
         if not list(net_out.getITerms()) and not list(net_out.getBTerms()):
-            _destroy("dbNet", net_out)
+            odb.dbNet.destroy(net_out)
         info(
             f"clock_pass_through: removed {name} ({master}); net {out_name} -> "
             f"{net_in.getName()}: ports {bterms}, {len(others)} other pins; "
