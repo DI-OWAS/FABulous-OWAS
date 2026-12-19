@@ -21,6 +21,11 @@ return patch geometry to Python, so a patch anywhere else stops the script. A pa
 narrower than its layer's minimum width is patched to that width, and a gap below the
 layer's spacing between a pad and another pad or wire of the net is filled.
 
+Every patch (pad, widened or swept segment, hull, notch) is written as a path of its own
+with one point: the detailed router anchors a RECT at the first point of its path
+segment, DEF and the stream-outs at the point before it, and only on a one-point path
+are the two the same.
+
 The wires are written FIXED, so the detailed router neither rips them up nor repairs
 around them: it takes a net's wire type from the first path of its wire (as for the
 clock strips, clock_strip.tcl), not from the net. The nets are also tagged like the
@@ -435,6 +440,7 @@ class Rewrite:
         self.wires: list[tuple[str, Box]] = []
         self.hulls: list[tuple[str, Box]] = []
         self.fills: list[tuple[str, Box]] = []
+        self.patches: list[tuple[str, Box]] = []
         self.calls: list[tuple] = []
         self.count: Counter[str] = Counter()
         self.layer: str | None = None
@@ -484,6 +490,8 @@ class Rewrite:
                 self.count["patches dropped"] += 1
             else:
                 self.calls.append(("term", op.term))
+        for layer, box in self.patches:
+            self._rect(layer, box)
         for layer in sorted(self.hull_layers):
             self._hull(layer)
         self._fill_notches()
@@ -516,35 +524,35 @@ class Rewrite:
         )
         if any(contains(box, hull) for box in shapes):
             return
-        x0, y0, x1, y1 = hull
+        self._rect(layer, hull)
+        self.wires.append((layer, hull))
+        self.hulls.append((layer, hull))
+        self.count["hulls drawn"] += 1
+
+    def _rect(self, layer: str, box: Box) -> None:
+        # a one-point path: the router and the stream-outs anchor the RECT alike
+        x0, y0, x1, y1 = box
         self.calls += [
             ("newPath", layer, FIXED_WIRE),
             ("addPoint", x0, y0),
             ("addRect", 0, 0, x1 - x0, y1 - y0),
         ]
-        self.wires.append((layer, hull))
-        self.hulls.append((layer, hull))
-        self.count["hulls drawn"] += 1
 
     def _point(self, p: Point) -> None:
         self.calls.append(("addPoint", *p))
         if self.last is not None and p != self.last and self.layer in self.sweep_half:
             box = sweep(self.last, p, self.sweep_half[self.layer])
-            self.calls.append(
-                ("addRect", box[0] - p[0], box[1] - p[1], box[2] - p[0], box[3] - p[1])
-            )
+            self.patches.append((self.layer, box))
             self.count["segments swept"] += 1
             self.wires.append((self.layer, box))
         elif self.last is not None and p != self.last:
-            half = self.rules[self.layer].width // 2
-            if self.layer in self.wide_half:
-                half = self.wide_half[self.layer]
-                self.calls.append(("addRect", *widen(self.last, p, half)))
-                self.count["segments widened"] += 1
+            half = self.wide_half.get(self.layer, self.rules[self.layer].width // 2)
             dx0, dy0, dx1, dy1 = widen(self.last, p, half)
-            self.wires.append(
-                (self.layer, (p[0] + dx0, p[1] + dy0, p[0] + dx1, p[1] + dy1))
-            )
+            box = (p[0] + dx0, p[1] + dy0, p[0] + dx1, p[1] + dy1)
+            if self.layer in self.wide_half:
+                self.patches.append((self.layer, box))
+                self.count["segments widened"] += 1
+            self.wires.append((self.layer, box))
         self.last = p
 
     def _via(self, i: int, op: ViaOp) -> None:
@@ -578,16 +586,15 @@ class Rewrite:
                 self._point(q)
 
     def _pad(self, a: ViaArray, layer: str, centre: Point) -> None:
-        # the encoder stands on the array centre: before the via on one layer, after it
-        # on the other
         hx, hy = a.pad_half(layer)
         half_min = -(-self.rules[layer].width // 2)
         nx, ny = max(hx, half_min), max(hy, half_min)
-        if (nx, ny) != (hx, hy):
-            self.calls.append(("addRect", -nx, -ny, nx, ny))
-            self.count["pads raised to min width"] += 1
         cx, cy = centre
-        self.pads.append((layer, (cx - nx, cy - ny, cx + nx, cy + ny)))
+        pad = (cx - nx, cy - ny, cx + nx, cy + ny)
+        if (nx, ny) != (hx, hy):
+            self.patches.append((layer, pad))
+            self.count["pads raised to min width"] += 1
+        self.pads.append((layer, pad))
 
     def _fill_notches(self) -> None:
         # pad against pad, and pad against the net's wires (the router's wires alone
@@ -604,12 +611,7 @@ class Rewrite:
                     lay == layer and contains(box, gap) for lay, box in shapes
                 ):
                     continue
-                x0, y0, x1, y1 = gap
-                self.calls += [
-                    ("newPath", layer, FIXED_WIRE),
-                    ("addPoint", x0, y0),
-                    ("addRect", 0, 0, x1 - x0, y1 - y0),
-                ]
+                self._rect(layer, gap)
                 self.fills.append((layer, gap))
                 self.count["notches filled"] += 1
 
