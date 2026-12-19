@@ -106,6 +106,7 @@ class FABulousClockNDR(OpenROADStep):
 
     The clock nets are found from `CLOCK_PORT` by following single-input,
     single-output cells (buffers, inverters), so the step works for any tile.
+    A `CLOCK_PORT` entry the tile lacks is an error.
     Global and detailed routing honour the rule stored in the database.
     """
 
@@ -762,7 +763,8 @@ class FABulousClockNetDiode(OdbpyStep):
     The tile-level antenna check sees no driver on the clock input net (the driver is
     the neighbouring tile's pass buffer), so a long spine on a top metal layer violates
     and the antenna repair inserts several diodes and re-routes the clock. Insert after
-    the port diode step, which removes diodes from the clock port nets.
+    the port diode step, which removes diodes from the clock port nets. A `CLOCK_PORT`
+    entry the tile lacks is an error.
     """
 
     id = "FABulous.ClockNetDiode"

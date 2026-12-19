@@ -15,6 +15,19 @@ from librelane.scripts.odbpy.reader import click_odb
 from fabulous.fabric_generator.gds_generator.script.odb_protocol import OdbReaderLike
 
 
+def _clock_port_nets(block: odb.dbBlock, clock_ports: tuple[str, ...]) -> list:
+    """Return the net of every clock port; a missing port or net is an error."""
+    nets = []
+    for port in clock_ports:
+        bt = block.findBTerm(port)
+        if bt is None:
+            raise SystemExit(f"clock_net_diode: clock port {port} not found")
+        if bt.getNet() is None:
+            raise SystemExit(f"clock_net_diode: clock port {port} has no net")
+        nets.append((port, bt.getNet()))
+    return nets
+
+
 @click.option("--diode-cell", required=True)
 @click.option("--diode-pin", default="A")
 @click.option("--clock-port", "clock_ports", multiple=True, required=True)
@@ -31,12 +44,7 @@ def main(
     master = reader.db.findMaster(diode_cell)
     if master is None:
         raise SystemExit(f"diode cell {diode_cell} not found")
-    for port in clock_ports:
-        bt = block.findBTerm(port)
-        if bt is None or bt.getNet() is None:
-            info(f"clock_net_diode: clock port {port} not found, skipped")
-            continue
-        net = bt.getNet()
+    for port, net in _clock_port_nets(block, clock_ports):
         have = [
             it
             for it in net.getITerms()
