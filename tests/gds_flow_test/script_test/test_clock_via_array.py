@@ -861,3 +861,17 @@ def test_pin_at_rejects_two_pins() -> None:
     """A via over shapes of two pins has no pin of its own."""
     with pytest.raises(SystemExit, match="lands on 2 pins"):
         pin_at([DRIVER, [(0, 0, 500, 500)]], (100, 100))
+
+
+def test_covered_pins_rejects_rotated_cells() -> None:
+    """A rotated cell under a strap stops the script instead of a KeyError."""
+    inst = SimpleNamespace(
+        getName=lambda: "u1",
+        getOrient=lambda: "R90",
+        getBBox=lambda: _box("Metal1", (0, 0, 1000, 1000)),
+    )
+    block = SimpleNamespace(getInsts=lambda: [inst])
+    net = SimpleNamespace(getName=lambda: "clk")
+    covered_pins = clock_via_array._covered_pins  # noqa: SLF001
+    with pytest.raises(SystemExit, match="u1 is rotated"):
+        covered_pins(block, net, "Metal1", (0, 0, 500, 500))

@@ -1120,6 +1120,10 @@ def _covered_pins(block, net, layer: str, area: Box) -> list[str]:  # noqa: ANN0
     for inst in block.getInsts():
         if not overlaps(_box(inst.getBBox()), area):
             continue
+        if inst.getOrient() not in MIRROR:
+            raise SystemExit(
+                f"clock_via_array: {inst.getName()} is rotated ({inst.getOrient()})"
+            )
         for it in inst.getITerms():
             own = it.getNet() is not None and it.getNet().getName() == net.getName()
             if own or it.getSigType() in ("POWER", "GROUND"):
