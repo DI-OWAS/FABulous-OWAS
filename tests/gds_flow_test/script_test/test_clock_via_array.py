@@ -577,7 +577,7 @@ def test_wire_meets_no_segment_across_sub_paths(
     assert not _meets(wire)
 
 
-def _empty_block() -> SimpleNamespace:
+def _empty_block(nets: list | None = None) -> SimpleNamespace:
     tl = SimpleNamespace(getWidth=lambda: 200, getArea=lambda: 0.1)
     return SimpleNamespace(
         getTech=lambda: SimpleNamespace(findLayer=lambda _name: tl),
@@ -585,8 +585,59 @@ def _empty_block() -> SimpleNamespace:
         getInsts=list,
         getObstructions=list,
         getBTerms=list,
-        getNets=list,
+        getNets=lambda: nets or [],
     )
+
+
+def _box(layer: str | None, box: tuple[int, int, int, int]) -> SimpleNamespace:
+    return SimpleNamespace(
+        getTechLayer=lambda: None if layer is None else _layer(layer),
+        xMin=lambda: box[0],
+        yMin=lambda: box[1],
+        xMax=lambda: box[2],
+        yMax=lambda: box[3],
+    )
+
+
+def _special_via(at: tuple[int, int], boxes: list) -> SimpleNamespace:
+    """A via SBox: no layer of its own (as in OpenDB), its via's boxes have one."""
+    via = SimpleNamespace(getBoxes=lambda: boxes)
+    sbox = _box(None, (at[0] - 500, at[1] - 500, at[0] + 500, at[1] + 500))
+    sbox.isVia = lambda: True
+    sbox.getViaXY = lambda: list(at)
+    sbox.getTechVia = lambda: via
+    sbox.getBlockVia = lambda: None
+    return sbox
+
+
+def _power_net(sboxes: list) -> SimpleNamespace:
+    swire = SimpleNamespace(getWires=lambda: sboxes)
+    return SimpleNamespace(
+        getName=lambda: "VPWR", getSWires=lambda: [swire], getWire=lambda: None
+    )
+
+
+@pytest.mark.parametrize(
+    ("boxes", "hit"),
+    [
+        ([_box("Metal1", (-100, -100, 100, 100))], False),  # pad below the layer
+        (
+            [
+                _box("Metal1", (-100, -100, 100, 100)),
+                _box("Metal2", (-150, -120, 150, 120)),
+            ],
+            True,
+        ),
+    ],
+)
+def test_foreign_shapes_sees_special_vias(boxes: list, hit: bool) -> None:
+    """A power via counts by its pads on the layer, placed at the via's point."""
+    net = SimpleNamespace(getName=lambda: "clk_a")
+    # the Metal2 pad at (500, 250) reaches y 130..370, into AREA from y 300
+    block = _empty_block([_power_net([_special_via((500, 250), boxes)])])
+    foreign_shapes = clock_via_array._foreign_shapes  # noqa: SLF001
+    hits = foreign_shapes(block, net, "Metal2", AREA, [])
+    assert hits == (["special wire of VPWR"] if hit else [])
 
 
 def test_foreign_shapes_sees_shapes_drawn_on_other_nets() -> None:

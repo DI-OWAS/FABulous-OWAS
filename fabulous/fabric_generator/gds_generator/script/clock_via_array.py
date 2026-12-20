@@ -744,6 +744,10 @@ def _box(b) -> Box:  # noqa: ANN001
     return (b.xMin(), b.yMin(), b.xMax(), b.yMax())
 
 
+def _shifted(b: Box, dx: int, dy: int) -> Box:
+    return (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy)
+
+
 def _wire_meets(wire, tl, area: Box, half: int, patch: int) -> bool:  # noqa: ANN001
     # segments and vias are exact, a segment as wide as its path's non-default rule
     # on the layer; a patch cannot be read from Python (the decoder's getRect wants
@@ -864,9 +868,19 @@ def _foreign_shapes(
             continue
         for sw in other.getSWires():
             for sb in sw.getWires():
-                tg = sb.getTechLayer()
-                if tg and tg.getName() == layer and overlaps(_box(sb), area):
-                    hits.append(f"special wire of {other.getName()}")
+                if sb.isVia():
+                    # a via SBox has no layer itself, the boxes of its via do
+                    vx, vy = sb.getViaXY()
+                    v = sb.getTechVia() or sb.getBlockVia()
+                    shapes = [
+                        (b.getTechLayer(), _shifted(_box(b), vx, vy))
+                        for b in v.getBoxes()
+                    ]
+                else:
+                    shapes = [(sb.getTechLayer(), _box(sb))]
+                for tg, box in shapes:
+                    if tg and tg.getName() == layer and overlaps(box, area):
+                        hits.append(f"special wire of {other.getName()}")
         w = other.getWire()
         if w is not None and _wire_meets(w, tl, area, half, patch):
             hits.append(f"wire of {other.getName()}")
