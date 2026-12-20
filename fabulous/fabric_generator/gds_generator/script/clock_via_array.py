@@ -28,7 +28,9 @@ With `--pin-columns` the via on a pin is not the pin's only pickup: every other 
 of the pin that fits a column of the via's rule gets one, with as many cuts as the shape
 allows, and a strap on the upper layer joins all their pads. The buffer's output pin is
 fingers joined by thin bars inside the cell; a column on each finger takes the current
-off the bars.
+off the bars. A column meets the tech LEF's MINIMUMCUT rules (`--min-cut`) on its pin
+shape and on the strap, or is left out: the detailed router does not check them
+between FIXED shapes.
 
 Every patch (pad, widened or swept segment, hull, notch, strap) is written as a path of
 its own with one point: the detailed router anchors a RECT at the first point of its
@@ -317,6 +319,67 @@ def box_gap(a: Box, b: Box) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
+def parse_min_cut_rules(
+    specs: tuple[str, ...], dbu: int
+) -> dict[str, list[tuple[int, int]]]:
+    """Layer -> (cuts, width in DBU) of each `--min-cut LAYER:CUTS:WIDTH_UM`.
+
+    Parameters
+    ----------
+    specs : tuple[str, ...]
+        The option values.
+    dbu : int
+        Database units per micron.
+
+    Returns
+    -------
+    dict[str, list[tuple[int, int]]]
+        The rules per layer.
+
+    Raises
+    ------
+    SystemExit
+        On a value that is not LAYER:CUTS:WIDTH_UM.
+    """
+    rules: dict[str, list[tuple[int, int]]] = {}
+    for spec in specs:
+        parts = spec.split(":")
+        try:
+            layer, cuts, width = parts[0], int(parts[1]), float(parts[2])
+        except (IndexError, ValueError):
+            raise SystemExit(
+                f"clock_via_array: --min-cut {spec}, expected LAYER:CUTS:WIDTH_UM"
+            ) from None
+        if len(parts) != 3 or not layer or cuts < 1:
+            raise SystemExit(
+                f"clock_via_array: --min-cut {spec}, expected LAYER:CUTS:WIDTH_UM"
+            )
+        rules.setdefault(layer, []).append((cuts, round(width * dbu)))
+    return rules
+
+
+def min_cuts_for(rules: list[tuple[int, int]], box: Box) -> int:
+    """Cuts a via needs onto `box` by its layer's MINIMUMCUT rules (1 without).
+
+    A rule (cuts, width) applies when the box is at least `width` wide, as the
+    detailed router reads it.
+
+    Parameters
+    ----------
+    rules : list[tuple[int, int]]
+        (cuts, width in DBU) per MINIMUMCUT rule of the layer.
+    box : Box
+        The metal the via lands on.
+
+    Returns
+    -------
+    int
+        The cut count.
+    """
+    width = min(box[2] - box[0], box[3] - box[1])
+    return max((cuts for cuts, w in rules if width >= w), default=1)
+
+
 def grid_centre(shape: Box, half: Point, grid: int) -> Point | None:
     """Grid point at the centre of `shape` whose pad of `half` stays inside the shape.
 
@@ -348,7 +411,12 @@ def grid_centre(shape: Box, half: Point, grid: int) -> Point | None:
 
 
 def pin_columns(
-    a: ViaArray, centre: Point, shapes: list[Box], cut_space: int, grid: int
+    a: ViaArray,
+    centre: Point,
+    shapes: list[Box],
+    cut_space: int,
+    grid: int,
+    bottom_rules: list[tuple[int, int]] | None = None,
 ) -> list[tuple[ViaArray, Point]]:
     """Extra columns of `a`'s rule on the pin shapes the column at `centre` misses.
 
@@ -368,6 +436,9 @@ def pin_columns(
         Minimum spacing of the cut layer.
     grid : int
         Manufacturing grid: column centres snap down onto it.
+    bottom_rules : list[tuple[int, int]] | None
+        MINIMUMCUT rules (cuts, width in DBU) of the bottom layer: a shape that
+        needs more cuts than fit gets no column.
 
     Returns
     -------
@@ -379,7 +450,8 @@ def pin_columns(
     by_size = sorted(set(shapes), key=lambda b: (-(b[2] - b[0]) * (b[3] - b[1]), b))
     for shape in by_size:
         # the most cuts whose pad still fits the shape once on the grid
-        for n in range(max_cuts(a, shape), 0, -1):
+        need = min_cuts_for(bottom_rules or [], shape)
+        for n in range(max_cuts(a, shape), need - 1, -1):
             col = replace(a, cuts=n)
             c = grid_centre(shape, col.pad_half(a.bottom), grid)
             if c is not None:
@@ -574,6 +646,9 @@ class Rewrite:
     columns : dict[int, list[tuple[ViaArray, Point]]] | None
         Op index of a replaced via on a pin -> extra columns on the pin's other
         shapes, joined with it by a strap on the via's upper layer.
+    min_cuts : dict[str, list[tuple[int, int]]] | None
+        Layer -> its MINIMUMCUT rules (cuts, width in DBU): a column with fewer
+        cuts than the strap's width needs is left out.
     """
 
     def __init__(
@@ -585,6 +660,7 @@ class Rewrite:
         sweep_half: dict[str, Point] | None = None,
         hull_layers: set[str] | None = None,
         columns: dict[int, list[tuple[ViaArray, Point]]] | None = None,
+        min_cuts: dict[str, list[tuple[int, int]]] | None = None,
     ) -> None:
         self.arrays = arrays
         self.centres = centres
@@ -593,6 +669,7 @@ class Rewrite:
         self.sweep_half = sweep_half or {}
         self.hull_layers = hull_layers or set()
         self.columns = columns or {}
+        self.min_cuts = min_cuts or {}
         self.column_calls: list[tuple] = []
         self.straps: list[tuple[str, Box]] = []
         self.pads: list[tuple[str, Box]] = []
@@ -748,7 +825,16 @@ class Rewrite:
         # upper pads, the pin's own metal the lower ones, whichever way the wire runs
         top = a.top
         tops = [pad for lay, pad in self.pads if lay == top][-1:]
-        for col, c in cols:
+        wide = _bbox(tops + [self._pad_box(col, top, c) for col, c in cols])
+        need = min_cuts_for(self.min_cuts.get(top, []), wide)
+        if a.cuts < need:
+            raise SystemExit(
+                f"clock_via_array: {a.name} has {a.cuts} cuts, the {top} strap "
+                f"needs {need} (MINIMUMCUT)"
+            )
+        kept = [(col, c) for col, c in cols if col.cuts >= need]
+        self.count["pin columns below the minimum cut"] += len(cols) - len(kept)
+        for col, c in kept:
             self.column_calls += [
                 ("newPath", a.bottom, FIXED_WIRE),
                 ("addPoint", *c),
@@ -759,23 +845,23 @@ class Rewrite:
             tops.append(self.pads[-1][1])
             self.count["pin columns"] += 1
             self.count["pin column cuts"] += col.cuts
-        strap = (
-            min(b[0] for b in tops),
-            min(b[1] for b in tops),
-            max(b[2] for b in tops),
-            max(b[3] for b in tops),
-        )
+        strap = _bbox(tops)
         self.patches.append((top, strap))
         self.wires.append((top, strap))
         self.straps.append((top, strap))
 
-    def _pad(self, a: ViaArray, layer: str, centre: Point) -> None:
+    def _pad_box(self, a: ViaArray, layer: str, centre: Point) -> Box:
         hx, hy = a.pad_half(layer)
         half_min = -(-self.rules[layer].width // 2)
         nx, ny = max(hx, half_min), max(hy, half_min)
         cx, cy = centre
-        pad = (cx - nx, cy - ny, cx + nx, cy + ny)
-        if (nx, ny) != (hx, hy):
+        return (cx - nx, cy - ny, cx + nx, cy + ny)
+
+    def _pad(self, a: ViaArray, layer: str, centre: Point) -> None:
+        hx, hy = a.pad_half(layer)
+        pad = self._pad_box(a, layer, centre)
+        cx, cy = centre
+        if (pad[2] - cx, pad[3] - cy) != (hx, hy):
             self.patches.append((layer, pad))
             self.count["pads raised to min width"] += 1
         self.pads.append((layer, pad))
@@ -998,6 +1084,15 @@ def _box(b) -> Box:  # noqa: ANN001
     return (b.xMin(), b.yMin(), b.xMax(), b.yMax())
 
 
+def _bbox(boxes: list[Box]) -> Box:
+    return (
+        min(b[0] for b in boxes),
+        min(b[1] for b in boxes),
+        max(b[2] for b in boxes),
+        max(b[3] for b in boxes),
+    )
+
+
 def _shifted(b: Box, dx: int, dy: int) -> Box:
     return (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy)
 
@@ -1170,13 +1265,19 @@ def _covered_pins(block, net, layer: str, area: Box) -> list[str]:  # noqa: ANN0
     return hits
 
 
-def pin_columns_of(a: ViaArray, centre: Point, shapes: list[Box], tech) -> list:  # noqa: ANN001
+def pin_columns_of(  # noqa: ANN001
+    a: ViaArray,
+    centre: Point,
+    shapes: list[Box],
+    tech,  # noqa: ANN001
+    bottom_rules: list[tuple[int, int]],
+) -> list:
     """`pin_columns` with the cut spacing and grid of the technology."""
     cut_space = tech.findLayer(a.cut).getSpacing()
     if cut_space <= 0:
         raise SystemExit(f"clock_via_array: no spacing rule on cut layer {a.cut}")
     grid = tech.getManufacturingGrid() if tech.hasManufacturingGrid() else 1
-    return pin_columns(a, centre, shapes, cut_space, grid)
+    return pin_columns(a, centre, shapes, cut_space, grid, bottom_rules)
 
 
 def _encode(net, tech, calls: list[tuple], vias: dict) -> None:  # noqa: ANN001
@@ -1239,6 +1340,13 @@ def _encode(net, tech, calls: list[tuple], vias: dict) -> None:  # noqa: ANN001
     help="Also put a via column on every other shape of a pin the nets' vias land "
     "on, joined by a strap on the upper layer.",
 )
+@click.option(
+    "--min-cut",
+    "min_cut_rules",
+    multiple=True,
+    help="MINIMUMCUT rule of the tech LEF as LAYER:CUTS:WIDTH_UM: pin columns onto "
+    "metal at least that wide get at least that many cuts, or none.",
+)
 @click.command()
 @click_odb
 def main(
@@ -1250,6 +1358,7 @@ def main(
     hull_layers: tuple[str, ...],
     sweep_inner: bool,
     with_pin_columns: bool,
+    min_cut_rules: tuple[str, ...],
 ) -> None:
     """Replace the vias of routed clock nets with multi-cut arrays."""
     block = reader.block
@@ -1286,6 +1395,7 @@ def main(
         for layer in (a.bottom, a.top):
             tl = tech.findLayer(layer)
             rules[layer] = LayerRule(tl.getWidth(), tl.getSpacing())
+    min_cuts = parse_min_cut_rules(min_cut_rules, block.getDbUnitsPerMicron())
     drawn: list[tuple[str, str, Box]] = []
     for port in ports:
         bterm = block.findBTerm(port)
@@ -1318,7 +1428,9 @@ def main(
             )
             if with_pin_columns and len(shapes) > 1:
                 # a pin of one shape (a sink's input) has no other shape to pick up
-                columns[i] = pin_columns_of(a, centres[i], shapes, tech)
+                columns[i] = pin_columns_of(
+                    a, centres[i], shapes, tech, min_cuts.get(a.bottom, [])
+                )
                 if not columns[i]:
                     raise SystemExit(
                         f"clock_via_array: {net.getName()}: no other shape of the pin "
@@ -1330,7 +1442,14 @@ def main(
                 "on a pin of more than one shape"
             )
         rw = Rewrite(
-            arrays, centres, wide_half, rules, sweep_half, set(hull_layers), columns
+            arrays,
+            centres,
+            wide_half,
+            rules,
+            sweep_half,
+            set(hull_layers),
+            columns,
+            min_cuts,
         )
         calls = rw.run(ops)
         for layer, hull in rw.hulls:

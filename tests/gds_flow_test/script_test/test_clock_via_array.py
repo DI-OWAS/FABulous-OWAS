@@ -22,9 +22,11 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     grid_centre,
     jog,
     max_cuts,
+    min_cuts_for,
     nearest_centre,
     notch_fill,
     overlaps,
+    parse_min_cut_rules,
     pin_at,
     pin_columns,
     sweep,
@@ -919,3 +921,101 @@ def test_pin_columns_skip_a_shape_the_grid_pushes_the_pad_out_of() -> None:
     )
     shape = (1000, 1000, 1190, 2600)
     assert pin_columns(via, (5000, 5000), [shape], 220, 10) == []
+
+
+def test_parse_min_cut_rules() -> None:
+    """LAYER:CUTS:WIDTH_UM per rule, widths in DBU."""
+    assert parse_min_cut_rules(
+        ("Metal2:2:1.4", "Metal2:4:5", "Metal1:2:1.4"), 1000
+    ) == {
+        "Metal2": [(2, 1400), (4, 5000)],
+        "Metal1": [(2, 1400)],
+    }
+
+
+@pytest.mark.parametrize("spec", ["Metal2:2", "Metal2:two:1.4", ":2:1.4", "M2:0:1.4"])
+def test_parse_min_cut_rules_rejects(spec: str) -> None:
+    """A malformed rule stops the script instead of being ignored."""
+    with pytest.raises(SystemExit, match="LAYER:CUTS:WIDTH_UM"):
+        parse_min_cut_rules((spec,), 1000)
+
+
+@pytest.mark.parametrize(
+    ("box", "expected"),
+    [
+        ((0, 0, 7340, 2295), 2),  # buf_16 strap: 2.295 um wide
+        ((0, 0, 7340, 1400), 2),  # exactly the rule width
+        ((0, 0, 7340, 1395), 1),  # narrower
+        ((0, 0, 6000, 6000), 4),  # the wider rule wins
+    ],
+)
+def test_min_cuts_for(box: tuple[int, int, int, int], expected: int) -> None:
+    """The most cuts any rule asks for at the box's width, 1 without a rule."""
+    assert min_cuts_for([(2, 1400), (4, 5000)], box) == expected
+    assert min_cuts_for([], box) == 1
+
+
+def _strap_columns(via1: ViaArray) -> tuple[list, list]:
+    ops = [
+        PathOp("Metal1"),
+        PointOp(3960, 1680, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal2"),
+        PointOp(3960, 1680, None),
+        PointOp(3960, 3000, None),
+    ]
+    extra = [
+        (replace(via1, cuts=5), (900, 1885)),
+        (replace(via1, cuts=5), (6000, 1885)),
+        (replace(via1, cuts=1), (7020, 915)),
+    ]
+    return ops, extra
+
+
+def test_rewrite_drops_columns_below_the_minimum_cut(via1: ViaArray) -> None:
+    """Under a strap wider than the rule, a 1-cut column is left out."""
+    ops, extra = _strap_columns(via1)
+    rw = Rewrite(
+        {"Via1_XY": via1},
+        {2: (3960, 1680)},
+        {},
+        RULES,
+        columns={2: extra},
+        min_cuts={"Metal2": [(2, 1400)]},
+    )
+    rw.run(ops)
+    assert rw.count["pin columns"] == 2
+    assert rw.count["pin columns below the minimum cut"] == 1
+    assert rw.straps == [("Metal2", (800, 780, 6100, 2990))]
+
+
+def test_rewrite_keeps_columns_without_a_rule(via1: ViaArray) -> None:
+    """Without MINIMUMCUT rules every column stays."""
+    ops, extra = _strap_columns(via1)
+    rw = Rewrite({"Via1_XY": via1}, {2: (3960, 1680)}, {}, RULES, columns={2: extra})
+    rw.run(ops)
+    assert rw.count["pin columns"] == 3
+
+
+def test_rewrite_rejects_a_main_array_below_the_minimum_cut(via1: ViaArray) -> None:
+    """The router's own array onto the strap must meet the rule too."""
+    ops, extra = _strap_columns(via1)
+    rw = Rewrite(
+        {"Via1_XY": via1},
+        {2: (3960, 1680)},
+        {},
+        RULES,
+        columns={2: extra},
+        min_cuts={"Metal2": [(3, 1400)]},
+    )
+    with pytest.raises(SystemExit, match="needs 3"):
+        rw.run(ops)
+
+
+def test_pin_columns_meet_the_bottom_rule(via1: ViaArray) -> None:
+    """A pin shape wider than the bottom rule gets no column with too few cuts."""
+    main = (3960, 1680)
+    cols = pin_columns(via1, main, BUF16_X, CUT_SPACE, GRID, [(2, 200)])
+    assert cols
+    assert all(col.cuts >= 2 for col, _ in cols)
+    assert (7020, 915) not in {c for _, c in cols}

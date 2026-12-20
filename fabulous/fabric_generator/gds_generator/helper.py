@@ -207,6 +207,77 @@ def get_layer_min_spacing(config: Config) -> dict[str, Decimal]:
     return parse_lef_min_spacing(Path(lefs[0]))
 
 
+def parse_lef_min_cuts(lef: Path) -> dict[str, list[tuple[int, Decimal]]]:
+    """Return the `MINIMUMCUT` rules of every routing layer in a (tech) LEF file.
+
+    A rule `MINIMUMCUT cuts WIDTH width ...` asks a via onto a wire at least `width`
+    wide for at least `cuts` cuts. Its qualifiers (`WITHIN`, `FROMABOVE`,
+    `FROMBELOW`, `LENGTH`) narrow where it applies; they are dropped, so the rule is
+    applied everywhere, which never asks for fewer cuts.
+
+    Parameters
+    ----------
+    lef : Path
+        Path to the LEF file.
+
+    Returns
+    -------
+    dict[str, list[tuple[int, Decimal]]]
+        (cuts, width in um) per rule, per routing layer that has one.
+    """
+    text = re.sub(r"#[^\n]*", "", lef.read_text())
+    result: dict[str, list[tuple[int, Decimal]]] = {}
+    for m in re.finditer(
+        r"^\s*LAYER\s+(\S+)\s*$(.*?)^\s*END\s+\1\b", text, re.MULTILINE | re.DOTALL
+    ):
+        name, body = m.group(1), m.group(2)
+        if not re.search(r"^\s*TYPE\s+ROUTING\s*;", body, re.MULTILINE):
+            continue
+        rules = [
+            (int(cuts), Decimal(width))
+            for cuts, width in re.findall(
+                r"^\s*MINIMUMCUT\s+(\d+)\s+WIDTH\s+([\d.]+)\b", body, re.MULTILINE
+            )
+        ]
+        if rules:
+            result[name] = rules
+    return result
+
+
+def get_layer_min_cuts(config: Config) -> dict[str, list[tuple[int, Decimal]]]:
+    """Return the `MINIMUMCUT` rules per routing layer from the tech LEF.
+
+    The tech LEF is the `TECH_LEFS` entry matching `DEFAULT_CORNER`, as for
+    `get_layer_min_spacing`.
+
+    Parameters
+    ----------
+    config : Config
+        The configuration object from librelane.
+
+    Returns
+    -------
+    dict[str, list[tuple[int, Decimal]]]
+        (cuts, width in um) per rule, per layer; empty without TECH_LEFS.
+
+    Raises
+    ------
+    FlowException
+        If not exactly one tech LEF matches DEFAULT_CORNER.
+    """
+    tech_lefs = config.get("TECH_LEFS") or {}
+    corner = config.get("DEFAULT_CORNER")
+    if not tech_lefs or corner is None:
+        return {}
+    lefs = [tech_lefs[k] for k in Filter(tech_lefs).get_matching_wildcards(corner)]
+    if len(lefs) != 1:
+        raise FlowException(
+            f"Expected exactly one tech LEF for corner {corner}, got {len(lefs)}: "
+            "the clock via array needs its MINIMUMCUT rules"
+        )
+    return parse_lef_min_cuts(Path(lefs[0]))
+
+
 def get_edge_obstruction_offsets(
     config: Config, layer_names: list[str]
 ) -> dict[str, Decimal]:

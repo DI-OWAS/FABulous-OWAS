@@ -1,5 +1,7 @@
 """Tests for the FABulousClockViaArray step."""
 
+from decimal import Decimal
+
 import pytest
 from librelane.config.config import Config
 from librelane.state.state import State
@@ -139,3 +141,30 @@ def test_get_command_needs_fixed_aware_routing(
     else:
         with pytest.raises(ValueError, match="FABULOUS_DRT_REPAIR_ROUTING_LAYERS"):
             step.get_command()
+
+
+def test_get_command_passes_min_cut_rules(
+    mock_config: Config, mock_state: State, mocker: MockerFixture
+) -> None:
+    """With pin columns the tech LEF's MINIMUMCUT rules reach the script."""
+    mocker.patch(
+        "librelane.steps.odb.OdbpyStep.get_command",
+        return_value=["python", "script.py"],
+    )
+    mocker.patch(
+        "fabulous.fabric_generator.gds_generator.steps.physical_opt.get_layer_min_cuts",
+        return_value={"Metal2": [(2, Decimal("1.4"))]},
+    )
+    config = mock_config.copy(
+        FABULOUS_CLOCK_VIA_ARRAY_PORTS=["A_UserCLKo"],
+        FABULOUS_CLOCK_VIA_ARRAY_CUTS=4,
+        FABULOUS_CLOCK_VIA_ARRAY_WIDEN=[],
+        FABULOUS_CLOCK_VIA_ARRAY_SWEEP=[],
+        FABULOUS_CLOCK_VIA_ARRAY_HULL=[],
+        FABULOUS_CLOCK_VIA_ARRAY_SWEEP_INNER=False,
+        FABULOUS_CLOCK_VIA_ARRAY_PIN_COLUMNS=True,
+        FABULOUS_DRT_REPAIR_ROUTING_LAYERS=True,
+    )
+    step = FABulousClockViaArray(config, mock_state)
+    step.config = config
+    assert step.get_command()[-3:] == ["--pin-columns", "--min-cut", "Metal2:2:1.4"]
