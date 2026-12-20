@@ -796,6 +796,23 @@ def test_pin_columns_on_buf16_fingers(via1: ViaArray) -> None:
         assert all(box_gap(a, b) >= CUT_SPACE for b in cuts[i + 1 :])
 
 
+def test_rewrite_pin_columns_strap_top_down(via1: ViaArray) -> None:
+    """A wire that comes down onto the pin gets the same strap on the upper layer."""
+    ops = [
+        PathOp("Metal2"),
+        PointOp(3960, 3000, None),
+        PointOp(3960, 1680, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+    ]
+    extra = [
+        (replace(via1, cuts=5), (900, 1885)),
+        (replace(via1, cuts=5), (6000, 1885)),
+    ]
+    rw = Rewrite({"Via1_XY": via1}, {3: (3960, 1680)}, {}, RULES, columns={3: extra})
+    rw.run(ops)
+    assert rw.straps == [("Metal2", (800, 780, 6100, 2990))]
+
+
 def test_rewrite_pin_columns_strap(via1: ViaArray) -> None:
     """Extra columns are paths of their own; a strap joins all upper pads."""
     ops = [

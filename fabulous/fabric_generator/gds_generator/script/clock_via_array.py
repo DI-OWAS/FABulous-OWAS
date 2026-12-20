@@ -708,16 +708,15 @@ class Rewrite:
         self._pad(a, other, centre)
         self.count["vias"] += 1
         if i in self.columns:
-            self._columns(a, self.columns[i], other)
+            self._columns(a, self.columns[i])
         if centre != here:
             for q in jog(centre, here):
                 self._point(q)
 
-    def _columns(
-        self, a: ViaArray, cols: list[tuple[ViaArray, Point]], top: str
-    ) -> None:
+    def _columns(self, a: ViaArray, cols: list[tuple[ViaArray, Point]]) -> None:
         # each column is a path of its own (a via at one point); the strap joins the
-        # upper pads, the pin's own metal the lower ones
+        # upper pads, the pin's own metal the lower ones, whichever way the wire runs
+        top = a.top
         tops = [pad for lay, pad in self.pads if lay == top][-1:]
         for col, c in cols:
             self.column_calls += [
