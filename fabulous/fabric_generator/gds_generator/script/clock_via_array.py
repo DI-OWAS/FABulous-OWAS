@@ -740,6 +740,41 @@ def _inst_box(inst, g) -> Box:  # noqa: ANN001
     return (xs[0], ys[0], xs[1], ys[1])
 
 
+def box_spacing(tl: odb.dbTechLayer, box: Box) -> int:
+    """Spacing `box` needs to the shapes of other nets on its layer `tl`.
+
+    The spacing table's entry for the box's width at its full length as parallel run:
+    a neighbour no wider than the box needs no more. Without a table it is the
+    layer's minimum spacing.
+
+    Parameters
+    ----------
+    tl : odb.dbTechLayer
+        The box's layer.
+    box : Box
+        The rectangle.
+
+    Returns
+    -------
+    int
+        The spacing in DBU.
+
+    Raises
+    ------
+    SystemExit
+        If the layer has a TWOWIDTHS spacing table, which this check does not read.
+    """
+    if tl.hasTwoWidthsSpacingRules():
+        raise SystemExit(
+            f"clock_via_array: {tl.getName()} has a TWOWIDTHS spacing table, "
+            "which the spacing check does not read"
+        )
+    if not tl.hasV55SpacingRules():
+        return tl.getSpacing()
+    w, h = box[2] - box[0], box[3] - box[1]
+    return tl.findV55Spacing(min(w, h), max(w, h))
+
+
 def _box(b) -> Box:  # noqa: ANN001
     return (b.xMin(), b.yMin(), b.xMax(), b.yMax())
 
@@ -1014,7 +1049,7 @@ def main(
         rw = Rewrite(arrays, centres, wide_half, rules, sweep_half, set(hull_layers))
         calls = rw.run(ops)
         for layer, hull in rw.hulls:
-            sp = rules[layer].spacing
+            sp = box_spacing(tech.findLayer(layer), hull)
             area = (hull[0] - sp, hull[1] - sp, hull[2] + sp, hull[3] + sp)
             hits = _foreign_shapes(block, net, layer, area, drawn)
             if hits:

@@ -13,6 +13,7 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     Rewrite,
     ViaArray,
     ViaOp,
+    box_spacing,
     centre_in_pin,
     column_enclosure,
     jog,
@@ -651,3 +652,46 @@ def test_foreign_shapes_sees_shapes_drawn_on_other_nets() -> None:
     foreign_shapes = clock_via_array._foreign_shapes  # noqa: SLF001
     hits = foreign_shapes(_empty_block(), net, "Metal2", AREA, drawn)
     assert hits == ["Metal2 shape drawn on clk_b"]
+
+
+def _spacing_layer(table: bool = True, two_widths: bool = False) -> SimpleNamespace:
+    """sg13cmos5l Metal2: 0.21 um, 0.24 um from width 0.39 um and run 1 um (DBU)."""
+
+    def v55(width: int, prl: int) -> int:
+        return 240 if width > 390 and prl > 1000 else 210
+
+    return SimpleNamespace(
+        getName=lambda: "Metal2",
+        getSpacing=lambda: 210,
+        hasTwoWidthsSpacingRules=lambda: two_widths,
+        hasV55SpacingRules=lambda: table,
+        findV55Spacing=v55,
+    )
+
+
+@pytest.mark.parametrize(
+    ("box", "spacing"),
+    [
+        ((0, 0, 7340, 2390), 240),  # buf_16 strap: wide and long
+        ((0, 0, 2390, 7340), 240),  # same strap, upright
+        ((0, 0, 800, 600), 210),  # wide but shorter than a 1 um run
+        ((0, 0, 5000, 500), 240),  # width is the short side, run the long one
+        ((0, 0, 7340, 200), 210),  # long but minimum width
+    ],
+)
+def test_box_spacing_reads_the_spacing_table(
+    box: tuple[int, int, int, int], spacing: int
+) -> None:
+    """A box needs the table's spacing for its width at its full length."""
+    assert box_spacing(_spacing_layer(), box) == spacing
+
+
+def test_box_spacing_without_table() -> None:
+    """A layer without a spacing table falls back to its minimum spacing."""
+    assert box_spacing(_spacing_layer(table=False), (0, 0, 7340, 2390)) == 210
+
+
+def test_box_spacing_rejects_two_widths_table() -> None:
+    """A TWOWIDTHS table is not read, so the check refuses to guess."""
+    with pytest.raises(SystemExit, match="TWOWIDTHS"):
+        box_spacing(_spacing_layer(two_widths=True), (0, 0, 7340, 2390))
