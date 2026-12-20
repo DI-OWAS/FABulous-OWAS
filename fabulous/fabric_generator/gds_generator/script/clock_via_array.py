@@ -869,8 +869,9 @@ def _block_via(block, tech, a: ViaArray):  # noqa: ANN001, ANN202
     return via
 
 
-def _pin_shapes(net, layer: str) -> list[Box]:  # noqa: ANN001
-    shapes = []
+def _pin_shapes(net, layer: str) -> list[list[Box]]:  # noqa: ANN001
+    # one list per pin (ITerm) of the net
+    pins = []
     for it in net.getITerms():
         inst = it.getInst()
         if inst.getOrient() not in MIRROR:
@@ -879,13 +880,45 @@ def _pin_shapes(net, layer: str) -> list[Box]:  # noqa: ANN001
             )
         sx, sy = MIRROR[inst.getOrient()]
         ox, oy = inst.getOrigin()
+        shapes = []
         for mpin in it.getMTerm().getMPins():
             for g in mpin.getGeometry():
                 if g.getTechLayer() and g.getTechLayer().getName() == layer:
                     xs = sorted((ox + sx * g.xMin(), ox + sx * g.xMax()))
                     ys = sorted((oy + sy * g.yMin(), oy + sy * g.yMax()))
                     shapes.append((xs[0], ys[0], xs[1], ys[1]))
-    return shapes
+        pins.append(shapes)
+    return pins
+
+
+def pin_at(pins: list[list[Box]], p: Point) -> list[Box]:
+    """Shapes of the one pin that has a shape under `p` (empty if none has).
+
+    Parameters
+    ----------
+    pins : list[list[Box]]
+        Each pin's shapes on the via's bottom layer.
+    p : Point
+        The router's via point.
+
+    Returns
+    -------
+    list[Box]
+        That pin's shapes.
+
+    Raises
+    ------
+    SystemExit
+        If shapes of two pins lie under `p`.
+    """
+    hit = [
+        shapes
+        for shapes in pins
+        if any(s[0] <= p[0] <= s[2] and s[1] <= p[1] <= s[3] for s in shapes)
+    ]
+    if len(hit) > 1:
+        raise SystemExit(f"clock_via_array: the via at {p} lands on {len(hit)} pins")
+    return hit[0] if hit else []
 
 
 def _inst_box(inst, g) -> Box:  # noqa: ANN001
@@ -1244,12 +1277,13 @@ def main(
             a = by_cut[cut]
             arrays[op.name] = a
             p = via_point(ops, i)
-            shapes = _pin_shapes(net, a.bottom)
-            on_pin = any(s[0] <= p[0] <= s[2] and s[1] <= p[1] <= s[3] for s in shapes)
+            shapes = pin_at(_pin_shapes(net, a.bottom), p)
+            on_pin = bool(shapes)
             centres[i] = (
                 nearest_centre(p, a.pad_half(a.bottom), shapes) if on_pin else p
             )
-            if with_pin_columns and on_pin:
+            if with_pin_columns and len(shapes) > 1:
+                # a pin of one shape (a sink's input) has no other shape to pick up
                 columns[i] = pin_columns_of(a, centres[i], shapes, tech)
                 if not columns[i]:
                     raise SystemExit(
@@ -1259,7 +1293,7 @@ def main(
         if with_pin_columns and not columns:
             raise SystemExit(
                 f"clock_via_array: {net.getName()}: --pin-columns, but no via lands "
-                "on a pin"
+                "on a pin of more than one shape"
             )
         rw = Rewrite(
             arrays, centres, wide_half, rules, sweep_half, set(hull_layers), columns

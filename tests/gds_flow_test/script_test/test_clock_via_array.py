@@ -24,6 +24,7 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     nearest_centre,
     notch_fill,
     overlaps,
+    pin_at,
     pin_columns,
     sweep,
     touches,
@@ -841,3 +842,22 @@ def test_rewrite_pin_columns_strap(via1: ViaArray) -> None:
     assert rw.count["pin columns"] == 2
     assert rw.count["pin column cuts"] == 10
     _assert_rects_on_one_point_paths(calls)
+
+
+DRIVER = [(0, 0, 260, 3000), (1000, 0, 1260, 3000)]
+SINK = [(5000, 0, 5260, 600)]
+
+
+@pytest.mark.parametrize(
+    ("p", "expected"),
+    [((100, 1500), DRIVER), ((5100, 300), SINK), ((3000, 1500), [])],
+)
+def test_pin_at_takes_only_the_landed_pin(p: tuple[int, int], expected: list) -> None:
+    """Columns go on the pin under the via, never on other pins of the net."""
+    assert pin_at([DRIVER, SINK], p) == expected
+
+
+def test_pin_at_rejects_two_pins() -> None:
+    """A via over shapes of two pins has no pin of its own."""
+    with pytest.raises(SystemExit, match="lands on 2 pins"):
+        pin_at([DRIVER, [(0, 0, 500, 500)]], (100, 100))
