@@ -153,7 +153,7 @@ def _assert_rects_on_one_point_paths(calls: list[tuple]) -> None:
 
 
 def _stack_ops() -> list:
-    """Router-style stack: M1 pin -> Via1 -> M2 -> M2 patch -> M2 run -> TopVia."""
+    """Router-style stack: M1 pin -> Via1 -> M2 -> M2 patch -> M2 run."""
     return [
         PathOp("Metal1"),
         PointOp(160, 1000, None),
@@ -164,9 +164,6 @@ def _stack_ops() -> list:
         PathOp("Metal2"),
         PointOp(160, 1000, None),
         PointOp(160, 3000, None),
-        PathOp("Metal2"),
-        PointOp(160, 3000, None),
-        ViaOp("Via2_YX", "Metal2", "Metal3"),
     ]
 
 
@@ -190,10 +187,9 @@ def test_rewrite_stack(via1: ViaArray) -> None:
         ("addPoint", 55, 895),  # the run up to Via2
         ("addRect", 0, 0, 210, 2210),
     ]
-    assert sum(c[0] == "newPath" for c in calls) == 5
+    assert sum(c[0] == "newPath" for c in calls) == 4
     _assert_rects_on_one_point_paths(calls)
-    # a via without an array passes through, every path is FIXED for the router
-    assert ("addTechVia", "Via2_YX") in calls
+    # every path is FIXED for the router
     assert {c[2] for c in calls if c[0] == "newPath"} == {"FIXED"}
     assert rw.count == {
         "vias": 1,

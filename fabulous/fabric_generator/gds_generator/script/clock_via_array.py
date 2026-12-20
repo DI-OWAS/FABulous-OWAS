@@ -557,10 +557,6 @@ class Rewrite:
 
     def _via(self, i: int, op: ViaOp) -> None:
         other = op.top if self.layer == op.bottom else op.bottom
-        if op.name not in self.arrays:
-            self.calls.append(("addTechVia", op.name))
-            self.layer = other
-            return
         here, centre = self.last, self.centres[i]
         if here is None:
             raise SystemExit(
@@ -940,8 +936,6 @@ def _encode(net, tech, calls: list[tuple], vias: dict) -> None:  # noqa: ANN001
             enc.addRect(*args)
         elif method == "addVia":
             enc.addVia(vias[args[0]])
-        elif method == "addTechVia":
-            enc.addTechVia(tech.findVia(args[0]))
         elif isinstance(args[0], odb.dbITerm):
             enc.addITerm(args[0])
         else:
