@@ -1,7 +1,10 @@
 """Tests for the clock via array script (pure geometry and wire rewrite)."""
 
+from types import SimpleNamespace
+
 import pytest
 
+from fabulous.fabric_generator.gds_generator.script import clock_via_array
 from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     LayerRule,
     PathOp,
@@ -457,3 +460,143 @@ def test_touches_and_overlaps(
     a = (0, 0, 100, 100)
     assert touches(a, b) is touch
     assert overlaps(a, b) is overlap
+
+
+class _Decoder:
+    """Replays (opcode, value) pairs like `odb.dbWireDecoder` over a scripted wire."""
+
+    PATH, JUNCTION, SHORT, VWIRE, POINT, POINT_EXT = range(6)
+    VIA, TECH_VIA, RECT, ITERM, BTERM, RULE, END_DECODE = range(6, 13)
+
+    def begin(self, wire: list) -> None:
+        self.ops = iter(wire)
+
+    def next(self) -> int:
+        self.op, self.value = next(self.ops, (self.END_DECODE, None))
+        return self.op
+
+    def getLayer(self) -> SimpleNamespace:  # noqa: N802  # OpenDB API name
+        return SimpleNamespace(getName=lambda: self.value)
+
+    def getPoint(self) -> tuple[int, int]:  # noqa: N802  # OpenDB API name
+        return self.value
+
+    def getRule(self) -> SimpleNamespace:  # noqa: N802  # OpenDB API name
+        rule = self.value
+        return SimpleNamespace(getNonDefaultRule=lambda: rule)
+
+
+def _layer(name: str) -> SimpleNamespace:
+    return SimpleNamespace(getName=lambda: name, getWidth=lambda: 200)
+
+
+def _ndr(widths: dict[str, int]) -> SimpleNamespace:
+    def layer_rule(tl: SimpleNamespace) -> SimpleNamespace | None:
+        width = widths.get(tl.getName())
+        return None if width is None else SimpleNamespace(getWidth=lambda: width)
+
+    return SimpleNamespace(getLayerRule=layer_rule)
+
+
+@pytest.fixture
+def decoder(monkeypatch: pytest.MonkeyPatch) -> type[_Decoder]:
+    monkeypatch.setattr(clock_via_array, "odb", SimpleNamespace(dbWireDecoder=_Decoder))
+    return _Decoder
+
+
+# an area 300 above a Metal2 wire along y = 0: clear of a 200 wide wire, hit by 800
+AREA = (400, 300, 600, 500)
+
+
+def _meets(wire: list) -> bool:
+    meets = clock_via_array._wire_meets  # noqa: SLF001
+    return meets(wire, _layer("Metal2"), AREA, 100, 0)
+
+
+def test_wire_meets_default_width(decoder: type[_Decoder]) -> None:
+    """A minimum-width segment ends 100 from its centre line."""
+    wire = [
+        (decoder.PATH, "Metal2"),
+        (decoder.POINT, (0, 0)),
+        (decoder.POINT, (1000, 0)),
+    ]
+    assert not _meets(wire)
+
+
+def test_wire_meets_non_default_rule(decoder: type[_Decoder]) -> None:
+    """A segment under a non-default rule is as wide as the rule on its layer."""
+    wire = [
+        (decoder.PATH, "Metal2"),
+        (decoder.RULE, _ndr({"Metal2": 800})),
+        (decoder.POINT, (0, 0)),
+        (decoder.POINT, (1000, 0)),
+    ]
+    assert _meets(wire)
+
+
+def test_wire_meets_rule_ends_with_its_path(decoder: type[_Decoder]) -> None:
+    """The next path without a rule is drawn at the default width again."""
+    wire = [
+        (decoder.PATH, "Metal2"),
+        (decoder.RULE, _ndr({"Metal2": 800})),
+        (decoder.POINT, (0, -5000)),
+        (decoder.POINT, (1000, -5000)),
+        (decoder.PATH, "Metal2"),
+        (decoder.POINT, (0, 0)),
+        (decoder.POINT, (1000, 0)),
+    ]
+    assert not _meets(wire)
+
+
+def test_wire_meets_junction_takes_its_layer(decoder: type[_Decoder]) -> None:
+    """A JUNCTION branch on the layer counts, even after a path on another layer."""
+    wire = [
+        (decoder.PATH, "Metal3"),
+        (decoder.POINT, (0, 400)),
+        (decoder.POINT, (0, 2000)),
+        (decoder.JUNCTION, "Metal2"),
+        (decoder.POINT, (0, 400)),
+        (decoder.POINT, (1000, 400)),
+    ]
+    assert _meets(wire)
+
+
+@pytest.mark.parametrize("start", ["JUNCTION", "SHORT", "VWIRE"])
+def test_wire_meets_no_segment_across_sub_paths(
+    decoder: type[_Decoder], start: str
+) -> None:
+    """A new sub-path never joins its first point to the last one of the previous."""
+    wire = [
+        (decoder.PATH, "Metal2"),
+        (decoder.POINT, (0, -1000)),
+        (decoder.POINT, (300, -1000)),
+        (getattr(decoder, start), "Metal2"),
+        (decoder.POINT, (2000, 2000)),
+        (decoder.POINT, (3000, 2000)),
+    ]
+    assert not _meets(wire)
+
+
+def _empty_block() -> SimpleNamespace:
+    tl = SimpleNamespace(getWidth=lambda: 200, getArea=lambda: 0.1)
+    return SimpleNamespace(
+        getTech=lambda: SimpleNamespace(findLayer=lambda _name: tl),
+        getDbUnitsPerMicron=lambda: 1000,
+        getInsts=list,
+        getObstructions=list,
+        getBTerms=list,
+        getNets=list,
+    )
+
+
+def test_foreign_shapes_sees_shapes_drawn_on_other_nets() -> None:
+    """Pads and hulls written earlier in the run count; the net's own do not."""
+    net = SimpleNamespace(getName=lambda: "clk_a")
+    drawn = [
+        ("clk_b", "Metal2", (500, 400, 900, 800)),
+        ("clk_b", "Metal3", (0, 0, 1000, 1000)),
+        ("clk_a", "Metal2", (0, 0, 1000, 1000)),
+    ]
+    foreign_shapes = clock_via_array._foreign_shapes  # noqa: SLF001
+    hits = foreign_shapes(_empty_block(), net, "Metal2", AREA, drawn)
+    assert hits == ["Metal2 shape drawn on clk_b"]

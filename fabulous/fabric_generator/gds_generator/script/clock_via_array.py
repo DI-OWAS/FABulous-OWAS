@@ -434,6 +434,7 @@ class Rewrite:
         self.pads: list[tuple[str, Box]] = []
         self.wires: list[tuple[str, Box]] = []
         self.hulls: list[tuple[str, Box]] = []
+        self.fills: list[tuple[str, Box]] = []
         self.calls: list[tuple] = []
         self.count: Counter[str] = Counter()
         self.layer: str | None = None
@@ -609,6 +610,7 @@ class Rewrite:
                     ("addPoint", x0, y0),
                     ("addRect", 0, 0, x1 - x0, y1 - y0),
                 ]
+                self.fills.append((layer, gap))
                 self.count["notches filled"] += 1
 
     def _drop_single_points(self) -> list[tuple]:
@@ -742,26 +744,39 @@ def _box(b) -> Box:  # noqa: ANN001
     return (b.xMin(), b.yMin(), b.xMax(), b.yMax())
 
 
-def _wire_meets(wire, layer: str, area: Box, half: int, patch: int) -> bool:  # noqa: ANN001
-    # segments and vias are exact; a patch cannot be read from Python (the decoder's
-    # getRect wants C++ output arguments), so a patch counts when its anchor point is
-    # within the longest patch the layer's minimum area allows
+def _wire_meets(wire, tl, area: Box, half: int, patch: int) -> bool:  # noqa: ANN001
+    # segments and vias are exact, a segment as wide as its path's non-default rule
+    # on the layer; a patch cannot be read from Python (the decoder's getRect wants
+    # C++ output arguments), so a patch counts when its anchor point is within the
+    # longest patch the layer's minimum area allows
+    layer = tl.getName()
     dec = odb.dbWireDecoder()
     dec.begin(wire)
-    cur, last = None, None
+    cur, last, ndr = None, None, None
     grown = (area[0] - patch, area[1] - patch, area[2] + patch, area[3] + patch)
+    path_starts = (
+        odb.dbWireDecoder.PATH,
+        odb.dbWireDecoder.JUNCTION,
+        odb.dbWireDecoder.SHORT,
+        odb.dbWireDecoder.VWIRE,
+    )
     while True:
         op = dec.next()
         if op == odb.dbWireDecoder.END_DECODE:
             return False
-        if op == odb.dbWireDecoder.PATH:
-            cur, last = dec.getLayer().getName(), None
+        if op in path_starts:
+            # every sub-path sets its layer; a JUNCTION path repeats its junction point
+            cur, last, ndr = dec.getLayer().getName(), None, None
+        elif op == odb.dbWireDecoder.RULE:
+            ndr = dec.getRule().getNonDefaultRule()
         elif op in (odb.dbWireDecoder.POINT, odb.dbWireDecoder.POINT_EXT):
+            rule = ndr.getLayerRule(tl) if ndr is not None else None
+            seg_half = rule.getWidth() // 2 if rule is not None else half
             if op == odb.dbWireDecoder.POINT:
-                p, ext = tuple(dec.getPoint()), half
+                p, ext = tuple(dec.getPoint()), seg_half
             else:
                 x, y, e = dec.getPoint_ext()
-                p, ext = (x, y), max(half, e)
+                p, ext = (x, y), max(seg_half, e)
             if cur == layer and last is not None and p != last:
                 seg = (
                     min(p[0], last[0]) - ext,
@@ -790,8 +805,18 @@ def _wire_meets(wire, layer: str, area: Box, half: int, patch: int) -> bool:  # 
             return True
 
 
-def _foreign_shapes(block, net, layer: str, area: Box) -> list[str]:  # noqa: ANN001
-    """Shapes on `layer` of other nets, cells and blockages that overlap `area`."""
+def _foreign_shapes(
+    block,  # noqa: ANN001
+    net,  # noqa: ANN001
+    layer: str,
+    area: Box,
+    drawn: list[tuple[str, str, Box]],
+) -> list[str]:
+    """Shapes on `layer` of other nets, cells and blockages that overlap `area`.
+
+    `drawn` holds (net, layer, box) of the shapes this run already wrote: their
+    patches are larger than the minimum-area patch the wire check assumes.
+    """
     hits = []
     own = net.getName()
     tl = block.getTech().findLayer(layer)
@@ -843,8 +868,11 @@ def _foreign_shapes(block, net, layer: str, area: Box) -> list[str]:  # noqa: AN
                 if tg and tg.getName() == layer and overlaps(_box(sb), area):
                     hits.append(f"special wire of {other.getName()}")
         w = other.getWire()
-        if w is not None and _wire_meets(w, layer, area, half, patch):
+        if w is not None and _wire_meets(w, tl, area, half, patch):
             hits.append(f"wire of {other.getName()}")
+    for name, lay, box in drawn:
+        if name != own and lay == layer and overlaps(box, area):
+            hits.append(f"{layer} shape drawn on {name}")
     return hits
 
 
@@ -939,6 +967,7 @@ def main(
         for layer in (a.bottom, a.top):
             tl = tech.findLayer(layer)
             rules[layer] = LayerRule(tl.getWidth(), tl.getSpacing())
+    drawn: list[tuple[str, str, Box]] = []
     for port in ports:
         bterm = block.findBTerm(port)
         if bterm is None or bterm.getNet() is None:
@@ -973,7 +1002,7 @@ def main(
         for layer, hull in rw.hulls:
             sp = rules[layer].spacing
             area = (hull[0] - sp, hull[1] - sp, hull[2] + sp, hull[3] + sp)
-            hits = _foreign_shapes(block, net, layer, area)
+            hits = _foreign_shapes(block, net, layer, area, drawn)
             if hits:
                 raise SystemExit(
                     f"clock_via_array: {net.getName()}: {layer} hull {hull} is closer "
@@ -981,6 +1010,9 @@ def main(
                 )
         vias = {a.name: _block_via(block, tech, a) for a in arrays.values()}
         _encode(net, tech, calls, vias)
+        drawn += [
+            (net.getName(), lay, box) for lay, box in rw.pads + rw.wires + rw.fills
+        ]
         prop = odb.dbBoolProperty.find(net, FIXED_TAG)
         if prop is None:
             odb.dbBoolProperty.create(net, FIXED_TAG, True)
