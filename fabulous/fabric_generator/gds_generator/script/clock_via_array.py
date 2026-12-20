@@ -1309,7 +1309,7 @@ def main(
                     f"than the spacing to {sorted(set(hits))}"
                 )
         for layer, strap in rw.straps:
-            sp = rules[layer].spacing
+            sp = box_spacing(tech.findLayer(layer), strap)
             area = (strap[0] - sp, strap[1] - sp, strap[2] + sp, strap[3] + sp)
             hits = _foreign_shapes(block, net, layer, area, drawn)
             if hits:
