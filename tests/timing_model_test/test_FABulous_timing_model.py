@@ -21,11 +21,13 @@ def make_source_override(
     rtl_files: Path | list[Path] | None = None,
     netlist_file: Path | None = None,
     rc_file: Path | None = None,
+    sdc_file: Path | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         rtl_files=rtl_files,
         netlist_file=netlist_file,
         rc_file=rc_file,
+        sdc_file=sdc_file,
     )
 
 
@@ -88,6 +90,7 @@ class DummySynthTool:
 class DummyStaTool:
     def __init__(self) -> None:
         self.sta_rc_files = None
+        self.sta_sdc_files = None
 
 
 class DummyHdlnx:
@@ -664,6 +667,48 @@ def test_initialize_timing_models_physical_uses_custom_rc_file(
 
     assert len(created) == 2
     assert sta_tool.sta_rc_files == custom_rc
+
+
+def test_initialize_timing_models_physical_uses_custom_sdc_file(
+    tmp_path: Path,
+    bare_model: FABulousTileTimingModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    synth_tool = DummySynthTool()
+    sta_tool = DummyStaTool()
+    custom_sdc = tmp_path / "TILE_A.sdc"
+
+    def fake_get_project_rtl_files() -> None:
+        bare_model.verilog_files = [tmp_path / "rtl.v"]
+
+    def fake_cad_tools() -> dict[str, object]:
+        return {"synth_tool": synth_tool, "sta_tool": sta_tool}
+
+    class FakeHdlnxTimingModel:
+        def __init__(
+            self, sta: object, synth: object, delay_type: object, debug: object
+        ) -> None:
+            pass
+
+    monkeypatch.setattr(
+        bare_model, "_get_project_rtl_files", fake_get_project_rtl_files
+    )
+    monkeypatch.setattr(bare_model, "_cad_tools", fake_cad_tools)
+    monkeypatch.setattr(tm_mod, "HdlnxTimingModel", FakeHdlnxTimingModel)
+
+    bare_model.unique_tile_name = "TILE_A"
+    bare_model.tm_config = make_config(
+        tmp_path,
+        mode=TimingModelMode.PHYSICAL,
+        consider_wire_delay=True,
+        custom_per_tile_source_files={
+            "TILE_A": make_source_override(sdc_file=custom_sdc)
+        },
+    )
+
+    bare_model._initialize_timing_models()  # noqa: SLF001
+
+    assert sta_tool.sta_sdc_files == custom_sdc
 
 
 def test_initialize_timing_models_physical_missing_tile_in_custom_source_mapping_keeps_defaults(  # noqa: E501

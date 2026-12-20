@@ -72,6 +72,7 @@ class CompleteStaTool(StaTool):
         self._sta_netlist_file = Path("netlist.v")
         self._sta_liberty_files = [Path("lib.lib")]
         self._sta_rc_files = None
+        self._sta_sdc_files = None
         self._sta_sdf_file = Path("out.sdf")
         self.analyze_called = False
         self.cleanup_called = False
@@ -117,6 +118,14 @@ class CompleteStaTool(StaTool):
     @sta_rc_files.setter
     def sta_rc_files(self, files: list[Path] | Path | None) -> None:
         self._sta_rc_files = files
+
+    @property
+    def sta_sdc_files(self) -> list[Path] | Path | None:
+        return self._sta_sdc_files
+
+    @sta_sdc_files.setter
+    def sta_sdc_files(self, files: list[Path] | Path | None) -> None:
+        self._sta_sdc_files = files
 
 
 def test_incomplete_synth_tool_cannot_be_instantiated() -> None:
@@ -172,17 +181,20 @@ def test_complete_sta_tool_properties_and_methods() -> None:
     assert tool.sta_netlist_file == Path("netlist.v")
     assert tool.sta_liberty_files == [Path("lib.lib")]
     assert tool.sta_rc_files is None
+    assert tool.sta_sdc_files is None
     assert tool.sta_sdf_file == Path("out.sdf")
 
     tool.sta_design_name = "new_top"
     tool.sta_netlist_file = Path("new_netlist.v")
     tool.sta_liberty_files = Path("new.lib")
     tool.sta_rc_files = [Path("rc.spef")]
+    tool.sta_sdc_files = Path("loads.sdc")
 
     assert tool.sta_design_name == "new_top"
     assert tool.sta_netlist_file == Path("new_netlist.v")
     assert tool.sta_liberty_files == Path("new.lib")
     assert tool.sta_rc_files == [Path("rc.spef")]
+    assert tool.sta_sdc_files == Path("loads.sdc")
 
     tool.sta_analyze()
     tool.sta_clean_up()
@@ -209,3 +221,4 @@ def test_statool_is_abstract() -> None:
     assert "sta_design_name" in StaTool.__abstractmethods__
     assert "sta_liberty_files" in StaTool.__abstractmethods__
     assert "sta_rc_files" in StaTool.__abstractmethods__
+    assert "sta_sdc_files" in StaTool.__abstractmethods__
