@@ -317,6 +317,36 @@ def box_gap(a: Box, b: Box) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
+def grid_centre(shape: Box, half: Point, grid: int) -> Point | None:
+    """Grid point at the centre of `shape` whose pad of `half` stays inside the shape.
+
+    The centre snaps down onto the grid, and moves up to the first grid point that
+    keeps the pad inside if snapping down pushed it out.
+
+    Parameters
+    ----------
+    shape : Box
+        A pin shape.
+    half : Point
+        Half width and half height of the pad.
+    grid : int
+        Manufacturing grid.
+
+    Returns
+    -------
+    Point | None
+        The centre, or None if no grid point keeps the pad inside.
+    """
+    centre = []
+    for lo, hi, h in ((shape[0], shape[2], half[0]), (shape[1], shape[3], half[1])):
+        first = -(-(lo + h) // grid) * grid
+        last = (hi - h) // grid * grid
+        if first > last:
+            return None
+        centre.append(min(max((lo + hi) // 2 // grid * grid, first), last))
+    return centre[0], centre[1]
+
+
 def pin_columns(
     a: ViaArray, centre: Point, shapes: list[Box], cut_space: int, grid: int
 ) -> list[tuple[ViaArray, Point]]:
@@ -348,14 +378,14 @@ def pin_columns(
     columns = []
     by_size = sorted(set(shapes), key=lambda b: (-(b[2] - b[0]) * (b[3] - b[1]), b))
     for shape in by_size:
-        n = max_cuts(a, shape)
-        if n == 0:
+        # the most cuts whose pad still fits the shape once on the grid
+        for n in range(max_cuts(a, shape), 0, -1):
+            col = replace(a, cuts=n)
+            c = grid_centre(shape, col.pad_half(a.bottom), grid)
+            if c is not None:
+                break
+        else:
             continue
-        col = replace(a, cuts=n)
-        c = (
-            (shape[0] + shape[2]) // 2 // grid * grid,
-            (shape[1] + shape[3]) // 2 // grid * grid,
-        )
         cuts = cut_boxes(col, c)
         if any(box_gap(cut, p) < cut_space for cut in cuts for p in placed):
             continue

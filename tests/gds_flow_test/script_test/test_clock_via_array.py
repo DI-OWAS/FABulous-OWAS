@@ -19,6 +19,7 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     centre_in_pin,
     column_enclosure,
     cut_boxes,
+    grid_centre,
     jog,
     max_cuts,
     nearest_centre,
@@ -875,3 +876,46 @@ def test_covered_pins_rejects_rotated_cells() -> None:
     covered_pins = clock_via_array._covered_pins  # noqa: SLF001
     with pytest.raises(SystemExit, match="u1 is rotated"):
         covered_pins(block, net, "Metal1", (0, 0, 500, 500))
+
+
+@pytest.mark.parametrize(
+    ("shape", "half", "expected"),
+    [
+        ((770, 610, 1030, 3160), (105, 1105), (900, 1880)),  # buf_16 finger
+        ((1000, 1000, 1190, 2600), (95, 145), None),  # centre x 1095 off grid
+        ((1000, 1000, 1200, 2600), (95, 145), (1100, 1800)),  # snap down fits
+        ((1000, 1000, 1195, 1295), (95, 145), (1100, 1150)),  # y snaps up
+    ],
+)
+def test_grid_centre_keeps_the_pad_inside(
+    shape: tuple[int, int, int, int],
+    half: tuple[int, int],
+    expected: tuple[int, int] | None,
+) -> None:
+    """A column centre on the grid never pushes its bottom pad out of the pin."""
+    c = grid_centre(shape, half, 10)
+    assert c == expected
+    if c is not None:
+        pad = (c[0] - half[0], c[1] - half[1], c[0] + half[0], c[1] + half[1])
+        assert shape[0] <= pad[0]
+        assert pad[2] <= shape[2]
+        assert shape[1] <= pad[1]
+        assert pad[3] <= shape[3]
+
+
+def test_pin_columns_skip_a_shape_the_grid_pushes_the_pad_out_of() -> None:
+    """With a pad half off the grid, a shape only as wide as the pad gets no column."""
+    via = ViaArray(
+        rule_name="via1Array",
+        bottom="Metal1",
+        cut="Via1",
+        top="Metal2",
+        cut_w=190,
+        cut_h=190,
+        pitch=480,
+        enc_bottom=(0, 50),
+        enc_top=(5, 50),
+        cuts=2,
+    )
+    shape = (1000, 1000, 1190, 2600)
+    assert pin_columns(via, (5000, 5000), [shape], 220, 10) == []
