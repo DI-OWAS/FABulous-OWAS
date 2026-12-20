@@ -8,7 +8,6 @@ various fabric-related operations.
 import shutil
 from collections.abc import Iterable
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from librelane.flows.flow import Flow
 from loguru import logger
@@ -779,53 +778,6 @@ class FABulous_API:
             write_configmem_view(Path(final_views), configmem_files, remap_report)
         logger.info("Macro flow completed.")
 
-    def tile_configmem_remap(
-        self,
-        tile: Tile | SuperTile,
-        pdk: str,
-        pdk_root: Path,
-        base_config_path: Path | None,
-    ) -> bool:
-        """Return whether a tile's build config switches the ConfigMem remap on.
-
-        Resolves the config as `gen_macro tile` does: `base_config_path`, then the
-        tile's own `gds_config.yaml`, with a generated pin order, from the design
-        dir of a no_opt build (`macro/no_opt`, created if missing), which the
-        config's `dir::` paths are relative to.
-
-        Parameters
-        ----------
-        tile : Tile | SuperTile
-            The tile.
-        pdk : str
-            PDK name.
-        pdk_root : Path
-            Path to PDK root directory.
-        base_config_path : Path | None
-            The shared tile config (`Tile/include/gds_config.yaml`).
-
-        Returns
-        -------
-        bool
-            The tile's FABULOUS_CONFIGMEM_REMAP.
-        """
-        tile_dir = tile.tileDir.parent
-        # the pin order is only needed to load the config: kept in a temporary dir
-        with TemporaryDirectory() as lookup:
-            pin_order = Path(lookup) / "io_pin_order.yaml"
-            self.gen_io_pin_order_config(tile, pin_order)
-            flow = self.tile_flow_cls(
-                tile,
-                pin_order,
-                OptMode.NO_OPT,
-                pdk=pdk,
-                pdk_root=pdk_root,
-                base_config_path=base_config_path,
-                override_config_path=tile_dir / "gds_config.yaml",
-                design_dir=tile_dir / "macro" / OptMode.NO_OPT.value,
-            )
-            return bool(flow.config["FABULOUS_CONFIGMEM_REMAP"])
-
     def fabric_stitching(
         self,
         tile_macro_paths: dict[str, Path],
@@ -834,7 +786,6 @@ class FABulous_API:
         pdk: str,
         pdk_root: Path,
         *,
-        tile_base_config_path: Path | None = None,
         base_config_path: Path | None = None,
         config_override_path: Path | None = None,
         frm: str | None = None,
@@ -856,10 +807,6 @@ class FABulous_API:
             PDK name to use.
         pdk_root : Path
             Path to PDK root directory.
-        tile_base_config_path : Path | None
-            The shared tile config (`Tile/include/gds_config.yaml`), to find the
-            tiles built with FABULOUS_CONFIGMEM_REMAP whose macro has no ConfigMem
-            record.
         base_config_path : Path | None
             Path to base configuration YAML file.
         config_override_path : Path | None, optional
@@ -888,17 +835,7 @@ class FABulous_API:
             )
             if configmem_files:
                 macros[name] = (final_views, configmem_files)
-        unrecorded = check_configmem_records(
-            macros,
-            lambda name: self.tile_configmem_remap(
-                self.fabric.getTileByName(name), pdk, pdk_root, tile_base_config_path
-            ),
-        )
-        if unrecorded:
-            logger.warning(
-                "Tile macros without a ConfigMem record, not checked against the "
-                f"tile's frame-bit order: {', '.join(unrecorded)}"
-            )
+        check_configmem_records(macros)
 
         flow = self.fabric_flow_cls(
             fabric=self.fabric,

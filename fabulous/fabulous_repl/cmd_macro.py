@@ -443,10 +443,6 @@ class MacroFlowCommandSet(ReplCommandSet):
             repl.projectDir / "Fabric" / "macro",
             cast("str", get_context().pdk),
             cast("Path", get_context().pdk_root),
-            tile_base_config_path=repl.projectDir
-            / "Tile"
-            / "include"
-            / "gds_config.yaml",
             base_config_path=repl.projectDir / "Fabric" / "gds_config.yaml",
             frm=resume.frm,
             run_tag=resume.run_tag,

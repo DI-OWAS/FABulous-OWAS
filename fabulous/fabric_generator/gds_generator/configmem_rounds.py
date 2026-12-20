@@ -572,10 +572,7 @@ def check_configmem_view(
     return [path for path in files if path.name not in recorded]
 
 
-def check_configmem_records(
-    macros: dict[str, tuple[Path, list[Path]]],
-    remap_enabled: Callable[[str], bool],
-) -> list[str]:
+def check_configmem_records(macros: dict[str, tuple[Path, list[Path]]]) -> None:
     """Check the tile macros' ConfigMem records against the bitstream spec's files.
 
     Parameters
@@ -583,33 +580,20 @@ def check_configmem_records(
     macros : dict[str, tuple[Path, list[Path]]]
         Per tile with configuration bits: its macro's `final_views`, and the csv
         files the bitstream spec reads with their ConfigMem HDL.
-    remap_enabled : Callable[[str], bool]
-        Whether a tile's build config switches FABULOUS_CONFIGMEM_REMAP on. Asked only
-        for tiles whose macro record lacks a file.
-
-    Returns
-    -------
-    list[str]
-        Tiles built without the remap whose macro record lacks a file (built before
-        the record, or the record of each supertile sub-tile, existed): those files
-        are not checked.
 
     Raises
     ------
     FlowException
-        If a record differs from the spec's files, or a tile built with the remap has
-        no record.
+        If a record differs from the spec's files, or a macro's record lacks one of
+        them (no record at all, or built before the sub-tiles of a supertile were
+        recorded).
     """
-    unrecorded = []
     for name, (final_views, files) in macros.items():
-        if not check_configmem_view(name, final_views, files):
-            continue
-        if remap_enabled(name):
+        missing = check_configmem_view(name, final_views, files)
+        if missing:
             record = final_views / CONFIGMEM_VIEW / REPORT_NAME
             raise FlowException(
-                f"Tile {name} is built with FABULOUS_CONFIGMEM_REMAP, but its macro "
-                f"has no ConfigMem record {record}: the frame-bit order is a build "
-                "output, copy the tile's whole final_views or rebuild the tile"
+                f"Tile {name}: its macro's ConfigMem record {record} has no hash for "
+                f"{', '.join(path.name for path in missing)}: the frame-bit order is a "
+                "build output, copy the tile's whole final_views or rebuild the tile"
             )
-        unrecorded.append(name)
-    return unrecorded

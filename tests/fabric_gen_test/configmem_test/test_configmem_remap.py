@@ -275,12 +275,10 @@ def recorded_tile(default_csv: Path, tmp_path: Path) -> tuple[Path, list[Path]]:
 
 
 def test_configmem_records_pass_when_the_record_matches(
-    mocker: MockerFixture, recorded_tile: tuple[Path, list[Path]]
+    recorded_tile: tuple[Path, list[Path]],
 ) -> None:
-    """A matching record passes without looking up the tile's build config."""
-    remap_enabled = mocker.Mock()
-    assert check_configmem_records({"T": recorded_tile}, remap_enabled) == []
-    remap_enabled.assert_not_called()
+    """A matching record passes."""
+    check_configmem_records({"T": recorded_tile})
 
 
 def test_configmem_records_name_the_tile_and_both_hashes(
@@ -293,27 +291,21 @@ def test_configmem_records_name_the_tile_and_both_hashes(
     first, second = sorted(slots)[:2]
     write_csv(csv_path, rows, {**slots, first: slots[second], second: slots[first]})
     with pytest.raises(FlowException) as error:
-        check_configmem_records({"T": recorded_tile}, lambda _: True)
+        check_configmem_records({"T": recorded_tile})
     message = str(error.value)
     assert message.startswith("Tile T: ")
     assert recorded[csv_path.name] in message
     assert hashlib.sha256(csv_path.read_bytes()).hexdigest() in message
 
 
-@pytest.mark.parametrize("remap", [True, False])
-def test_configmem_records_missing(
-    mocker: MockerFixture, recorded_tile: tuple[Path, list[Path]], remap: bool
-) -> None:
-    """No record: an error for a tile built with the remap, a listed tile otherwise."""
-    views, _ = recorded_tile
+def test_configmem_records_missing(recorded_tile: tuple[Path, list[Path]]) -> None:
+    """A macro without a record fails, whether or not its tile uses the remap."""
+    views, (csv_path, hdl) = recorded_tile
     (views / "configmem" / "remap.json").unlink()
-    remap_enabled = mocker.Mock(return_value=remap)
-    if remap:
-        with pytest.raises(FlowException, match="Tile T is built with .* no ConfigMem"):
-            check_configmem_records({"T": recorded_tile}, remap_enabled)
-    else:
-        assert check_configmem_records({"T": recorded_tile}, remap_enabled) == ["T"]
-    remap_enabled.assert_called_once_with("T")
+    with pytest.raises(
+        FlowException, match=f"Tile T: .* no hash for {csv_path.name}, {hdl.name}"
+    ):
+        check_configmem_records({"T": recorded_tile})
 
 
 def test_compare_final_placement_reports_moved_latches(default_csv: Path) -> None:
@@ -385,7 +377,7 @@ def test_macro_configmem_files_of_a_supertile(supertile: SuperTile) -> None:
 def test_configmem_records_check_each_supertile_configmem(
     supertile: SuperTile, tmp_path: Path
 ) -> None:
-    """A changed sub-tile csv fails; a record without the sub-tiles leaves them out."""
+    """A changed sub-tile csv fails, and so does a record without the sub-tiles."""
     st_dir = supertile.tileDir.parent
     _configmem_pair(st_dir / "ST_0", "ST_0")
     _configmem_pair(st_dir / "ST_1", "ST_1")
@@ -393,13 +385,14 @@ def test_configmem_records_check_each_supertile_configmem(
     files = macro_configmem_files(supertile, ".v")
     views = tmp_path / "final_views"
     write_configmem_view(views, files, None)
-    assert check_configmem_records({"ST": (views, files)}, lambda _: False) == []
+    check_configmem_records({"ST": (views, files)})
     sub_csv = st_dir / "ST_1" / "ST_1_ConfigMem.csv"
     sub_csv.write_text(sub_csv.read_text() + "\n", encoding="utf-8")
     with pytest.raises(FlowException, match="Tile ST: .*ST_1_ConfigMem.csv"):
-        check_configmem_records({"ST": (views, files)}, lambda _: False)
+        check_configmem_records({"ST": (views, files)})
     write_configmem_view(views, own_files, None)
-    assert check_configmem_records({"ST": (views, files)}, lambda _: False) == ["ST"]
+    with pytest.raises(FlowException, match="Tile ST: .* no hash for ST_0_ConfigMem"):
+        check_configmem_records({"ST": (views, files)})
 
 
 @pytest.mark.parametrize(
