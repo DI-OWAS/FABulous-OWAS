@@ -128,12 +128,22 @@ var = [
     tile_logical_width_variable,
     tile_logical_height_variable,
     Variable(
-        "FABULOUS_TM1_BAND_MARGIN",
+        "FABULOUS_PDN_BAND_OBSTRUCTIONS",
+        bool,
+        "Block tile routing on PDN_HORIZONTAL_LAYER under each horizontal stripe "
+        "pair of the parent's PDN (PDN_HWIDTH, PDN_HSPACING, PDN_HOFFSET, "
+        "PDN_HPITCH), for tiles that route on the layer the parent draws its "
+        "horizontal stripes on. ROUTING_OBSTRUCTIONS on that layer replace the bands. "
+        "On by default: without the bands, tile wires on that layer run under the "
+        "parent's stripes and the shorts show up only in the parent's checks.",
+        default=True,
+    ),
+    Variable(
+        "FABULOUS_PDN_BAND_MARGIN",
         Decimal,
-        "Margin (um) added on both sides of the TopMetal1 routing obstruction over "
-        "each PDN stripe band, so tile signals keep the spacing to the parent's "
-        "TopMetal1 rows although those drift against the bands (parent pitch on the "
-        "manufacturing grid).",
+        "Margin (um) added on both sides of each PDN band obstruction, so tile "
+        "signals keep the spacing to the parent's stripes although those drift "
+        "against the bands (parent pitch on the manufacturing grid).",
         default=Decimal(0),
     ),
     Variable(
