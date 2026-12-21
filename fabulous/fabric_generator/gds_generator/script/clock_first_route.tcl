@@ -47,15 +47,24 @@ if { [info exists ::env(FABULOUS_CLOCK_STRIP_FENCE)] && $::env(FABULOUS_CLOCK_ST
 }
 set cf_min [expr {[info exists ::env(RT_CLOCK_MIN_LAYER)] ? $::env(RT_CLOCK_MIN_LAYER) : $::env(RT_MIN_LAYER)}]
 set iters [expr {[info exists ::env(GRT_OVERFLOW_ITERS)] ? $::env(GRT_OVERFLOW_ITERS) : 50}]
+# the drop nets are outside the STA clock network, so they get the signal range unless floored
+set drop_min [expr {[info exists ::env(FABULOUS_CLOCK_FIRST_DROP_MIN_LAYER)] ? $::env(FABULOUS_CLOCK_FIRST_DROP_MIN_LAYER) : ""}]
 
 # Route NETS (names) alone: global routing, then detailed routing up to the clock max layer
 # (signals may stop lower; DRT takes its range from set_routing_layers, -top_routing_layer is
-# rejected: DRT-0510). The routing layer ranges of this step are restored afterwards.
-proc clock_first_route {nets tag} {
+# rejected: DRT-0510). SIG_MIN: lowest layer of both routings, else signals keep RT_MIN_LAYER.
+# The routing layer ranges of this step are restored afterwards.
+proc clock_first_route {nets tag {sig_min ""}} {
     global cf_min cf_max iters
     set_nets_to_route $nets
+    if { $sig_min != "" } {
+        puts "\[INFO\] clock-first routing: $tag on layers $sig_min-$cf_max"
+        set_routing_layers -signal $sig_min-$cf_max -clock $cf_min-$cf_max
+    } else {
+        set sig_min $::env(RT_MIN_LAYER)
+    }
     global_route -congestion_iterations $iters -allow_congestion -verbose
-    set_routing_layers -signal $::env(RT_MIN_LAYER)-$cf_max -clock $cf_min-$cf_max
+    set_routing_layers -signal $sig_min-$cf_max -clock $cf_min-$cf_max
     detailed_route -droute_end_iter $::env(DRT_OPT_ITERS) -or_seed 42 -verbose 1 \
         -output_drc $::env(STEP_DIR)/clock_first_$tag.drc
     source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
@@ -81,7 +90,7 @@ if { [llength $strips] } {
     set drops [clock_strip_split_drops $block [lmap n $strips {$block findNet $n}] $half fence $fence_layers $margin]
     puts "\[INFO\] clock-first routing: [llength $drops] drop net(s)"
     if { [llength $drops] } {
-        clock_first_route [lmap d $drops {[lindex $d 3] getName}] drops
+        clock_first_route [lmap d $drops {[lindex $d 3] getName}] drops $drop_min
         # the strip nets are FIXED in the main detailed routing: a violation left here stays,
         # unless the strip drawn below covers it (inside the strip rectangle on the strip layer)
         set drc $::env(STEP_DIR)/clock_first_drops.drc
