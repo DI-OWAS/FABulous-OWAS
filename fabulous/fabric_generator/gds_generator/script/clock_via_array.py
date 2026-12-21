@@ -9,7 +9,9 @@ in a column, the enclosures of the rule). On the `--widen` layers it patches the
 wires (RECT on the net's own regular wiring, so the stream-outs see them) to the width
 of the widest array pad on that layer. On the `--sweep` layers each wire segment is
 drawn as the array pad swept along it: a jog across a column is as wide as the column
-is long, so it carries the current of all cuts.
+is long, so it carries the current of all cuts. On the `--hull` layers each net's pads
+and wires are joined into their bounding box, so a via column that sits above the one
+below it does not feed its far cuts through its narrow column alone.
 
 A via on a pin (the buffer output) moves to the nearest spot where the array's pad lies
 inside one of the pin's shapes (the router's track point may be off a finger's centre),
@@ -333,6 +335,42 @@ def contains(outer: Box, inner: Box) -> bool:
     )
 
 
+def touches(a: Box, b: Box) -> bool:
+    """Return whether two boxes overlap or share an edge.
+
+    Parameters
+    ----------
+    a : Box
+        One box.
+    b : Box
+        The other box.
+
+    Returns
+    -------
+    bool
+        True if the boxes have at least a common edge segment or corner.
+    """
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def overlaps(a: Box, b: Box) -> bool:
+    """Return whether two boxes share interior area (a common edge does not count).
+
+    Parameters
+    ----------
+    a : Box
+        One box.
+    b : Box
+        The other box.
+
+    Returns
+    -------
+    bool
+        True if the interiors intersect.
+    """
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
 def via_point(ops: list[WireOp], i: int) -> Point:
     """Return the point a via at `ops[i]` sits on: the last point before it.
 
@@ -374,6 +412,8 @@ class Rewrite:
         Layer -> its width and spacing rule, for every layer an array lands on.
     sweep_half : dict[str, Point] | None
         Layer -> half size of the pad swept along its segments (no layer if None).
+    hull_layers : set[str] | None
+        Layers on which the net's pads and wires are joined into their bounding box.
     """
 
     def __init__(
@@ -383,14 +423,18 @@ class Rewrite:
         wide_half: dict[str, int],
         rules: dict[str, LayerRule],
         sweep_half: dict[str, Point] | None = None,
+        hull_layers: set[str] | None = None,
     ) -> None:
         self.arrays = arrays
         self.centres = centres
         self.wide_half = wide_half
         self.rules = rules
         self.sweep_half = sweep_half or {}
+        self.hull_layers = hull_layers or set()
         self.pads: list[tuple[str, Box]] = []
         self.wires: list[tuple[str, Box]] = []
+        self.hulls: list[tuple[str, Box]] = []
+        self.fills: list[tuple[str, Box]] = []
         self.calls: list[tuple] = []
         self.count: Counter[str] = Counter()
         self.layer: str | None = None
@@ -412,7 +456,8 @@ class Rewrite:
         Raises
         ------
         SystemExit
-            On a patch away from the replaced vias.
+            On a patch away from the replaced vias, or on a hull layer whose shapes
+            do not touch each other.
         """
         spots = set()
         for i, op in enumerate(ops):
@@ -439,8 +484,47 @@ class Rewrite:
                 self.count["patches dropped"] += 1
             else:
                 self.calls.append(("term", op.term))
+        for layer in sorted(self.hull_layers):
+            self._hull(layer)
         self._fill_notches()
         return self._drop_single_points()
+
+    def _hull(self, layer: str) -> None:
+        # a via column above the one below it feeds its far cuts through the narrow
+        # column alone; the bounding box gives every cut the full width
+        shapes = [box for lay, box in self.pads + self.wires if lay == layer]
+        if not shapes:
+            return
+        group = [shapes[0]]
+        rest = shapes[1:]
+        while True:
+            joined = [b for b in rest if any(touches(b, g) for g in group)]
+            if not joined:
+                break
+            group += joined
+            rest = [b for b in rest if b not in joined]
+        if rest:
+            raise SystemExit(
+                f"clock_via_array: {layer} shapes of the net are not one group, "
+                f"no hull over {rest[0]}"
+            )
+        hull = (
+            min(b[0] for b in shapes),
+            min(b[1] for b in shapes),
+            max(b[2] for b in shapes),
+            max(b[3] for b in shapes),
+        )
+        if any(contains(box, hull) for box in shapes):
+            return
+        x0, y0, x1, y1 = hull
+        self.calls += [
+            ("newPath", layer, FIXED_WIRE),
+            ("addPoint", x0, y0),
+            ("addRect", 0, 0, x1 - x0, y1 - y0),
+        ]
+        self.wires.append((layer, hull))
+        self.hulls.append((layer, hull))
+        self.count["hulls drawn"] += 1
 
     def _point(self, p: Point) -> None:
         self.calls.append(("addPoint", *p))
@@ -526,6 +610,7 @@ class Rewrite:
                     ("addPoint", x0, y0),
                     ("addRect", 0, 0, x1 - x0, y1 - y0),
                 ]
+                self.fills.append((layer, gap))
                 self.count["notches filled"] += 1
 
     def _drop_single_points(self) -> list[tuple]:
@@ -647,6 +732,199 @@ def _pin_shapes(net, layer: str) -> list[Box]:  # noqa: ANN001
     return shapes
 
 
+def _inst_box(inst, g) -> Box:  # noqa: ANN001
+    sx, sy = MIRROR[inst.getOrient()]
+    ox, oy = inst.getOrigin()
+    xs = sorted((ox + sx * g.xMin(), ox + sx * g.xMax()))
+    ys = sorted((oy + sy * g.yMin(), oy + sy * g.yMax()))
+    return (xs[0], ys[0], xs[1], ys[1])
+
+
+def box_spacing(tl: odb.dbTechLayer, box: Box) -> int:
+    """Spacing `box` needs to the shapes of other nets on its layer `tl`.
+
+    The spacing table's entry for the box's width at its full length as parallel run:
+    a neighbour no wider than the box needs no more. Without a table it is the
+    layer's minimum spacing.
+
+    Parameters
+    ----------
+    tl : odb.dbTechLayer
+        The box's layer.
+    box : Box
+        The rectangle.
+
+    Returns
+    -------
+    int
+        The spacing in DBU.
+
+    Raises
+    ------
+    SystemExit
+        If the layer has a TWOWIDTHS spacing table, which this check does not read.
+    """
+    if tl.hasTwoWidthsSpacingRules():
+        raise SystemExit(
+            f"clock_via_array: {tl.getName()} has a TWOWIDTHS spacing table, "
+            "which the spacing check does not read"
+        )
+    if not tl.hasV55SpacingRules():
+        return tl.getSpacing()
+    w, h = box[2] - box[0], box[3] - box[1]
+    return tl.findV55Spacing(min(w, h), max(w, h))
+
+
+def _box(b) -> Box:  # noqa: ANN001
+    return (b.xMin(), b.yMin(), b.xMax(), b.yMax())
+
+
+def _shifted(b: Box, dx: int, dy: int) -> Box:
+    return (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy)
+
+
+def _wire_meets(wire, tl, area: Box, half: int, patch: int) -> bool:  # noqa: ANN001
+    # segments and vias are exact, a segment as wide as its path's non-default rule
+    # on the layer; a patch cannot be read from Python (the decoder's getRect wants
+    # C++ output arguments), so a patch counts when its anchor point is within the
+    # longest patch the layer's minimum area allows
+    layer = tl.getName()
+    dec = odb.dbWireDecoder()
+    dec.begin(wire)
+    cur, last, ndr = None, None, None
+    grown = (area[0] - patch, area[1] - patch, area[2] + patch, area[3] + patch)
+    path_starts = (
+        odb.dbWireDecoder.PATH,
+        odb.dbWireDecoder.JUNCTION,
+        odb.dbWireDecoder.SHORT,
+        odb.dbWireDecoder.VWIRE,
+    )
+    while True:
+        op = dec.next()
+        if op == odb.dbWireDecoder.END_DECODE:
+            return False
+        if op in path_starts:
+            # every sub-path sets its layer; a JUNCTION path repeats its junction point
+            cur, last, ndr = dec.getLayer().getName(), None, None
+        elif op == odb.dbWireDecoder.RULE:
+            ndr = dec.getRule().getNonDefaultRule()
+        elif op in (odb.dbWireDecoder.POINT, odb.dbWireDecoder.POINT_EXT):
+            rule = ndr.getLayerRule(tl) if ndr is not None else None
+            seg_half = rule.getWidth() // 2 if rule is not None else half
+            if op == odb.dbWireDecoder.POINT:
+                p, ext = tuple(dec.getPoint()), seg_half
+            else:
+                x, y, e = dec.getPoint_ext()
+                p, ext = (x, y), max(seg_half, e)
+            if cur == layer and last is not None and p != last:
+                seg = (
+                    min(p[0], last[0]) - ext,
+                    min(p[1], last[1]) - ext,
+                    max(p[0], last[0]) + ext,
+                    max(p[1], last[1]) + ext,
+                )
+                if overlaps(seg, area):
+                    return True
+            last = p
+        elif op in (odb.dbWireDecoder.TECH_VIA, odb.dbWireDecoder.VIA):
+            v = dec.getTechVia() if op == odb.dbWireDecoder.TECH_VIA else dec.getVia()
+            for b in v.getBoxes():
+                if b.getTechLayer() and b.getTechLayer().getName() == layer:
+                    x0, y0, x1, y1 = _box(b)
+                    vb = (last[0] + x0, last[1] + y0, last[0] + x1, last[1] + y1)
+                    if overlaps(vb, area):
+                        return True
+            bottom = v.getBottomLayer().getName()
+            cur = v.getTopLayer().getName() if cur == bottom else bottom
+        elif (
+            op == odb.dbWireDecoder.RECT
+            and cur == layer
+            and contains(grown, (*last, *last))
+        ):
+            return True
+
+
+def _foreign_shapes(
+    block,  # noqa: ANN001
+    net,  # noqa: ANN001
+    layer: str,
+    area: Box,
+    drawn: list[tuple[str, str, Box]],
+) -> list[str]:
+    """Shapes on `layer` of other nets, cells and blockages that overlap `area`.
+
+    `drawn` holds (net, layer, box) of the shapes this run already wrote: their
+    patches are larger than the minimum-area patch the wire check assumes.
+    """
+    hits = []
+    own = net.getName()
+    tl = block.getTech().findLayer(layer)
+    dbu = block.getDbUnitsPerMicron()
+    half = tl.getWidth() // 2
+    patch = max(tl.getWidth(), int(tl.getArea() * dbu * dbu) // tl.getWidth())
+    for inst in block.getInsts():
+        if not overlaps(_box(inst.getBBox()), area):
+            continue
+        if inst.getOrient() not in MIRROR:
+            raise SystemExit(
+                f"clock_via_array: {inst.getName()} is rotated ({inst.getOrient()})"
+            )
+        for it in inst.getITerms():
+            if it.getNet() is not None and it.getNet().getName() == own:
+                continue
+            for mpin in it.getMTerm().getMPins():
+                for g in mpin.getGeometry():
+                    tg = g.getTechLayer()
+                    if (
+                        tg
+                        and tg.getName() == layer
+                        and overlaps(_inst_box(inst, g), area)
+                    ):
+                        hits.append(f"pin {inst.getName()}/{it.getMTerm().getName()}")
+        for g in inst.getMaster().getObstructions():
+            tg = g.getTechLayer()
+            if tg and tg.getName() == layer and overlaps(_inst_box(inst, g), area):
+                hits.append(f"obstruction of {inst.getName()}")
+    for obs in block.getObstructions():
+        b = obs.getBBox()
+        tg = b.getTechLayer()
+        if tg and tg.getName() == layer and overlaps(_box(b), area):
+            hits.append("block obstruction")
+    for bt in block.getBTerms():
+        if bt.getNet() is not None and bt.getNet().getName() == own:
+            continue
+        for bp in bt.getBPins():
+            for b in bp.getBoxes():
+                tg = b.getTechLayer()
+                if tg and tg.getName() == layer and overlaps(_box(b), area):
+                    hits.append(f"pin {bt.getName()}")
+    for other in block.getNets():
+        if other.getName() == own:
+            continue
+        for sw in other.getSWires():
+            for sb in sw.getWires():
+                if sb.isVia():
+                    # a via SBox has no layer itself, the boxes of its via do
+                    vx, vy = sb.getViaXY()
+                    v = sb.getTechVia() or sb.getBlockVia()
+                    shapes = [
+                        (b.getTechLayer(), _shifted(_box(b), vx, vy))
+                        for b in v.getBoxes()
+                    ]
+                else:
+                    shapes = [(sb.getTechLayer(), _box(sb))]
+                for tg, box in shapes:
+                    if tg and tg.getName() == layer and overlaps(box, area):
+                        hits.append(f"special wire of {other.getName()}")
+        w = other.getWire()
+        if w is not None and _wire_meets(w, tl, area, half, patch):
+            hits.append(f"wire of {other.getName()}")
+    for name, lay, box in drawn:
+        if name != own and lay == layer and overlaps(box, area):
+            hits.append(f"{layer} shape drawn on {name}")
+    return hits
+
+
 def _encode(net, tech, calls: list[tuple], vias: dict) -> None:  # noqa: ANN001
     odb.dbWire.destroy(net.getWire())
     enc = odb.dbWireEncoder()
@@ -690,6 +968,12 @@ def _encode(net, tech, calls: list[tuple], vias: dict) -> None:  # noqa: ANN001
     help="Layer whose wire segments of the nets are drawn as the largest array pad on "
     "it swept along them.",
 )
+@click.option(
+    "--hull",
+    "hull_layers",
+    multiple=True,
+    help="Layer on which each net's pads and wires are joined into their bounding box.",
+)
 @click.command()
 @click_odb
 def main(
@@ -698,6 +982,7 @@ def main(
     cuts: int,
     wide_layers: tuple[str, ...],
     sweep_layers: tuple[str, ...],
+    hull_layers: tuple[str, ...],
 ) -> None:
     """Replace the vias of routed clock nets with multi-cut arrays."""
     block = reader.block
@@ -723,11 +1008,15 @@ def main(
         if not halves:
             raise SystemExit(f"clock_via_array: no via array lands on --sweep {layer}")
         sweep_half[layer] = (max(h[0] for h in halves), max(h[1] for h in halves))
+    for layer in hull_layers:
+        if not any(layer in (a.bottom, a.top) for a in by_cut.values()):
+            raise SystemExit(f"clock_via_array: no via array lands on --hull {layer}")
     rules = {}
     for a in by_cut.values():
         for layer in (a.bottom, a.top):
             tl = tech.findLayer(layer)
             rules[layer] = LayerRule(tl.getWidth(), tl.getSpacing())
+    drawn: list[tuple[str, str, Box]] = []
     for port in ports:
         bterm = block.findBTerm(port)
         if bterm is None or bterm.getNet() is None:
@@ -757,10 +1046,22 @@ def main(
             centres[i] = (
                 nearest_centre(p, a.pad_half(a.bottom), shapes) if on_pin else p
             )
-        rw = Rewrite(arrays, centres, wide_half, rules, sweep_half)
+        rw = Rewrite(arrays, centres, wide_half, rules, sweep_half, set(hull_layers))
         calls = rw.run(ops)
+        for layer, hull in rw.hulls:
+            sp = box_spacing(tech.findLayer(layer), hull)
+            area = (hull[0] - sp, hull[1] - sp, hull[2] + sp, hull[3] + sp)
+            hits = _foreign_shapes(block, net, layer, area, drawn)
+            if hits:
+                raise SystemExit(
+                    f"clock_via_array: {net.getName()}: {layer} hull {hull} is closer "
+                    f"than the spacing to {sorted(set(hits))}"
+                )
         vias = {a.name: _block_via(block, tech, a) for a in arrays.values()}
         _encode(net, tech, calls, vias)
+        drawn += [
+            (net.getName(), lay, box) for lay, box in rw.pads + rw.wires + rw.fills
+        ]
         prop = odb.dbBoolProperty.find(net, FIXED_TAG)
         if prop is None:
             odb.dbBoolProperty.create(net, FIXED_TAG, True)

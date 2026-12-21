@@ -1,7 +1,10 @@
 """Tests for the clock via array script (pure geometry and wire rewrite)."""
 
+from types import SimpleNamespace
+
 import pytest
 
+from fabulous.fabric_generator.gds_generator.script import clock_via_array
 from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     LayerRule,
     PathOp,
@@ -10,12 +13,15 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     Rewrite,
     ViaArray,
     ViaOp,
+    box_spacing,
     centre_in_pin,
     column_enclosure,
     jog,
     nearest_centre,
     notch_fill,
+    overlaps,
     sweep,
+    touches,
     widen,
 )
 
@@ -352,3 +358,340 @@ def test_rewrite_sweeps_jog(via1: ViaArray) -> None:
     assert ("addRect", -580, -385, 100, 385) in calls
     assert rw.count["segments swept"] == 2
     assert "notches filled" not in rw.count
+
+
+def _via2() -> ViaArray:
+    """Two-cut column of a via generation rule from Metal2 to Metal3."""
+    return ViaArray(
+        rule_name="via2Array",
+        bottom="Metal2",
+        cut="Via2",
+        top="Metal3",
+        cut_w=CUT,
+        cut_h=CUT,
+        pitch=PITCH,
+        enc_bottom=(5, 50),
+        enc_top=(5, 50),
+        cuts=2,
+    )
+
+
+def test_rewrite_hull_joins_offset_columns(via1: ViaArray) -> None:
+    """A Via2 column above the Via1 column gets one Metal2 box over both pads."""
+    rules = RULES | {"Metal3": LayerRule(200, 210)}
+    ops = [
+        PathOp("Metal1"),
+        PointOp(6720, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal2"),
+        PointOp(6720, 0, None),
+        PointOp(7200, 0, None),
+        PointOp(7200, 840, None),
+        ViaOp("Via2_YX", "Metal2", "Metal3"),
+    ]
+    rw = Rewrite(
+        {"Via1_XY": via1, "Via2_YX": _via2()},
+        {2: (6815, 0), 7: (7200, 840)},
+        {},
+        rules,
+        {"Metal2": via1.pad_half("Metal2")},
+        {"Metal2"},
+    )
+    calls = rw.run(ops)
+    # jog swept from x 6620, Via2 pad up to y 840 + 385
+    assert ("addPoint", 6620, -385) in calls
+    assert ("addRect", 0, 0, 680, 1610) in calls
+    assert rw.count["hulls drawn"] == 1
+    # the hull is handed to the foreign-shape check in absolute coordinates
+    assert rw.hulls == [("Metal2", (6620, -385, 7300, 1225))]
+
+
+def test_rewrite_hull_skips_stacked_columns(via1: ViaArray) -> None:
+    """Stacked columns: the pad already is the bounding box, nothing is added."""
+    rules = RULES | {"Metal3": LayerRule(200, 210)}
+    ops = [
+        PathOp("Metal1"),
+        PointOp(7200, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        ViaOp("Via2_YX", "Metal2", "Metal3"),
+    ]
+    rw = Rewrite(
+        {"Via1_XY": via1, "Via2_YX": _via2()},
+        {2: (7200, 0), 3: (7200, 0)},
+        {},
+        rules,
+        None,
+        {"Metal2"},
+    )
+    rw.run(ops)
+    assert "hulls drawn" not in rw.count
+
+
+def test_rewrite_hull_rejects_separate_groups(via1: ViaArray) -> None:
+    """Metal2 shapes that do not touch would give a box over foreign space: stop."""
+    rules = RULES | {"Metal3": LayerRule(200, 210)}
+    ops = [
+        PathOp("Metal1"),
+        PointOp(0, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal1"),
+        PointOp(50000, 0, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+    ]
+    rw = Rewrite(
+        {"Via1_XY": via1}, {2: (0, 0), 5: (50000, 0)}, {}, rules, None, {"Metal2"}
+    )
+    with pytest.raises(SystemExit, match="not one group"):
+        rw.run(ops)
+
+
+@pytest.mark.parametrize(
+    ("b", "touch", "overlap"),
+    [
+        ((50, 50, 150, 150), True, True),  # shared area
+        ((100, 0, 200, 100), True, False),  # common edge only
+        ((100, 100, 200, 200), True, False),  # common corner only
+        ((101, 0, 200, 100), False, False),  # apart
+    ],
+)
+def test_touches_and_overlaps(
+    b: tuple[int, int, int, int], touch: bool, overlap: bool
+) -> None:
+    """Touching joins hull shapes; only shared area is a foreign-shape conflict."""
+    a = (0, 0, 100, 100)
+    assert touches(a, b) is touch
+    assert overlaps(a, b) is overlap
+
+
+class _Decoder:
+    """Replays (opcode, value) pairs like `odb.dbWireDecoder` over a scripted wire."""
+
+    PATH, JUNCTION, SHORT, VWIRE, POINT, POINT_EXT = range(6)
+    VIA, TECH_VIA, RECT, ITERM, BTERM, RULE, END_DECODE = range(6, 13)
+
+    def begin(self, wire: list) -> None:
+        self.ops = iter(wire)
+
+    def next(self) -> int:
+        self.op, self.value = next(self.ops, (self.END_DECODE, None))
+        return self.op
+
+    def getLayer(self) -> SimpleNamespace:  # noqa: N802  # OpenDB API name
+        return SimpleNamespace(getName=lambda: self.value)
+
+    def getPoint(self) -> tuple[int, int]:  # noqa: N802  # OpenDB API name
+        return self.value
+
+    def getRule(self) -> SimpleNamespace:  # noqa: N802  # OpenDB API name
+        rule = self.value
+        return SimpleNamespace(getNonDefaultRule=lambda: rule)
+
+
+def _layer(name: str) -> SimpleNamespace:
+    return SimpleNamespace(getName=lambda: name, getWidth=lambda: 200)
+
+
+def _ndr(widths: dict[str, int]) -> SimpleNamespace:
+    def layer_rule(tl: SimpleNamespace) -> SimpleNamespace | None:
+        width = widths.get(tl.getName())
+        return None if width is None else SimpleNamespace(getWidth=lambda: width)
+
+    return SimpleNamespace(getLayerRule=layer_rule)
+
+
+@pytest.fixture
+def decoder(monkeypatch: pytest.MonkeyPatch) -> type[_Decoder]:
+    monkeypatch.setattr(clock_via_array, "odb", SimpleNamespace(dbWireDecoder=_Decoder))
+    return _Decoder
+
+
+# an area 300 above a Metal2 wire along y = 0: clear of a 200 wide wire, hit by 800
+AREA = (400, 300, 600, 500)
+
+
+def _meets(wire: list) -> bool:
+    meets = clock_via_array._wire_meets  # noqa: SLF001
+    return meets(wire, _layer("Metal2"), AREA, 100, 0)
+
+
+def test_wire_meets_default_width(decoder: type[_Decoder]) -> None:
+    """A minimum-width segment ends 100 from its centre line."""
+    wire = [
+        (decoder.PATH, "Metal2"),
+        (decoder.POINT, (0, 0)),
+        (decoder.POINT, (1000, 0)),
+    ]
+    assert not _meets(wire)
+
+
+def test_wire_meets_non_default_rule(decoder: type[_Decoder]) -> None:
+    """A segment under a non-default rule is as wide as the rule on its layer."""
+    wire = [
+        (decoder.PATH, "Metal2"),
+        (decoder.RULE, _ndr({"Metal2": 800})),
+        (decoder.POINT, (0, 0)),
+        (decoder.POINT, (1000, 0)),
+    ]
+    assert _meets(wire)
+
+
+def test_wire_meets_rule_ends_with_its_path(decoder: type[_Decoder]) -> None:
+    """The next path without a rule is drawn at the default width again."""
+    wire = [
+        (decoder.PATH, "Metal2"),
+        (decoder.RULE, _ndr({"Metal2": 800})),
+        (decoder.POINT, (0, -5000)),
+        (decoder.POINT, (1000, -5000)),
+        (decoder.PATH, "Metal2"),
+        (decoder.POINT, (0, 0)),
+        (decoder.POINT, (1000, 0)),
+    ]
+    assert not _meets(wire)
+
+
+def test_wire_meets_junction_takes_its_layer(decoder: type[_Decoder]) -> None:
+    """A JUNCTION branch on the layer counts, even after a path on another layer."""
+    wire = [
+        (decoder.PATH, "Metal3"),
+        (decoder.POINT, (0, 400)),
+        (decoder.POINT, (0, 2000)),
+        (decoder.JUNCTION, "Metal2"),
+        (decoder.POINT, (0, 400)),
+        (decoder.POINT, (1000, 400)),
+    ]
+    assert _meets(wire)
+
+
+@pytest.mark.parametrize("start", ["JUNCTION", "SHORT", "VWIRE"])
+def test_wire_meets_no_segment_across_sub_paths(
+    decoder: type[_Decoder], start: str
+) -> None:
+    """A new sub-path never joins its first point to the last one of the previous."""
+    wire = [
+        (decoder.PATH, "Metal2"),
+        (decoder.POINT, (0, -1000)),
+        (decoder.POINT, (300, -1000)),
+        (getattr(decoder, start), "Metal2"),
+        (decoder.POINT, (2000, 2000)),
+        (decoder.POINT, (3000, 2000)),
+    ]
+    assert not _meets(wire)
+
+
+def _empty_block(nets: list | None = None) -> SimpleNamespace:
+    tl = SimpleNamespace(getWidth=lambda: 200, getArea=lambda: 0.1)
+    return SimpleNamespace(
+        getTech=lambda: SimpleNamespace(findLayer=lambda _name: tl),
+        getDbUnitsPerMicron=lambda: 1000,
+        getInsts=list,
+        getObstructions=list,
+        getBTerms=list,
+        getNets=lambda: nets or [],
+    )
+
+
+def _box(layer: str | None, box: tuple[int, int, int, int]) -> SimpleNamespace:
+    return SimpleNamespace(
+        getTechLayer=lambda: None if layer is None else _layer(layer),
+        xMin=lambda: box[0],
+        yMin=lambda: box[1],
+        xMax=lambda: box[2],
+        yMax=lambda: box[3],
+    )
+
+
+def _special_via(at: tuple[int, int], boxes: list) -> SimpleNamespace:
+    """A via SBox: no layer of its own (as in OpenDB), its via's boxes have one."""
+    via = SimpleNamespace(getBoxes=lambda: boxes)
+    sbox = _box(None, (at[0] - 500, at[1] - 500, at[0] + 500, at[1] + 500))
+    sbox.isVia = lambda: True
+    sbox.getViaXY = lambda: list(at)
+    sbox.getTechVia = lambda: via
+    sbox.getBlockVia = lambda: None
+    return sbox
+
+
+def _power_net(sboxes: list) -> SimpleNamespace:
+    swire = SimpleNamespace(getWires=lambda: sboxes)
+    return SimpleNamespace(
+        getName=lambda: "VPWR", getSWires=lambda: [swire], getWire=lambda: None
+    )
+
+
+@pytest.mark.parametrize(
+    ("boxes", "hit"),
+    [
+        ([_box("Metal1", (-100, -100, 100, 100))], False),  # pad below the layer
+        (
+            [
+                _box("Metal1", (-100, -100, 100, 100)),
+                _box("Metal2", (-150, -120, 150, 120)),
+            ],
+            True,
+        ),
+    ],
+)
+def test_foreign_shapes_sees_special_vias(boxes: list, hit: bool) -> None:
+    """A power via counts by its pads on the layer, placed at the via's point."""
+    net = SimpleNamespace(getName=lambda: "clk_a")
+    # the Metal2 pad at (500, 250) reaches y 130..370, into AREA from y 300
+    block = _empty_block([_power_net([_special_via((500, 250), boxes)])])
+    foreign_shapes = clock_via_array._foreign_shapes  # noqa: SLF001
+    hits = foreign_shapes(block, net, "Metal2", AREA, [])
+    assert hits == (["special wire of VPWR"] if hit else [])
+
+
+def test_foreign_shapes_sees_shapes_drawn_on_other_nets() -> None:
+    """Pads and hulls written earlier in the run count; the net's own do not."""
+    net = SimpleNamespace(getName=lambda: "clk_a")
+    drawn = [
+        ("clk_b", "Metal2", (500, 400, 900, 800)),
+        ("clk_b", "Metal3", (0, 0, 1000, 1000)),
+        ("clk_a", "Metal2", (0, 0, 1000, 1000)),
+    ]
+    foreign_shapes = clock_via_array._foreign_shapes  # noqa: SLF001
+    hits = foreign_shapes(_empty_block(), net, "Metal2", AREA, drawn)
+    assert hits == ["Metal2 shape drawn on clk_b"]
+
+
+def _spacing_layer(table: bool = True, two_widths: bool = False) -> SimpleNamespace:
+    """sg13cmos5l Metal2: 0.21 um, 0.24 um from width 0.39 um and run 1 um (DBU)."""
+
+    def v55(width: int, prl: int) -> int:
+        return 240 if width > 390 and prl > 1000 else 210
+
+    return SimpleNamespace(
+        getName=lambda: "Metal2",
+        getSpacing=lambda: 210,
+        hasTwoWidthsSpacingRules=lambda: two_widths,
+        hasV55SpacingRules=lambda: table,
+        findV55Spacing=v55,
+    )
+
+
+@pytest.mark.parametrize(
+    ("box", "spacing"),
+    [
+        ((0, 0, 7340, 2390), 240),  # buf_16 strap: wide and long
+        ((0, 0, 2390, 7340), 240),  # same strap, upright
+        ((0, 0, 800, 600), 210),  # wide but shorter than a 1 um run
+        ((0, 0, 5000, 500), 240),  # width is the short side, run the long one
+        ((0, 0, 7340, 200), 210),  # long but minimum width
+    ],
+)
+def test_box_spacing_reads_the_spacing_table(
+    box: tuple[int, int, int, int], spacing: int
+) -> None:
+    """A box needs the table's spacing for its width at its full length."""
+    assert box_spacing(_spacing_layer(), box) == spacing
+
+
+def test_box_spacing_without_table() -> None:
+    """A layer without a spacing table falls back to its minimum spacing."""
+    assert box_spacing(_spacing_layer(table=False), (0, 0, 7340, 2390)) == 210
+
+
+def test_box_spacing_rejects_two_widths_table() -> None:
+    """A TWOWIDTHS table is not read, so the check refuses to guess."""
+    with pytest.raises(SystemExit, match="TWOWIDTHS"):
+        box_spacing(_spacing_layer(two_widths=True), (0, 0, 7340, 2390))
