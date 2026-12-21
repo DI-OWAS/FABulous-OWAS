@@ -17,6 +17,7 @@ from fabulous.fabric_generator.gds_generator.helper import (
     get_layer_min_spacing,
     get_pitch,
     get_routing_obstructions,
+    parse_lef_min_cuts,
     parse_lef_min_spacing,
     round_die_area,
     round_die_dimension,
@@ -664,3 +665,29 @@ class TestPdnBandObstructions:
         """The tile flow variable switches the bands on unless a config turns it off."""
         variables = {v.name: v for v in TileAreaOptimisation.config_vars}
         assert variables["FABULOUS_PDN_BAND_OBSTRUCTIONS"].default is True
+
+
+def test_parse_lef_min_cuts(tmp_path: Path) -> None:
+    """MINIMUMCUT rules per routing layer; qualifiers dropped, cut layers skipped."""
+    lef = tmp_path / "tech.lef"
+    lef.write_text(
+        """VERSION 5.8 ;
+LAYER M1
+  TYPE ROUTING ;
+  WIDTH 0.16 ;
+END M1
+
+LAYER V1
+  TYPE CUT ;
+  MINIMUMCUT 9 WIDTH 0.1 ;
+END V1
+
+LAYER M2
+  TYPE ROUTING ;
+  MINIMUMCUT 2 WIDTH 1.4 ;  # sg13cmos5l
+  MINIMUMCUT 4 WIDTH 5.0 FROMABOVE ;
+END M2
+""",
+        encoding="utf-8",
+    )
+    assert parse_lef_min_cuts(lef) == {"M2": [(2, Decimal("1.4")), (4, Decimal("5.0"))]}

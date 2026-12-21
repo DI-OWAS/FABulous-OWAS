@@ -23,6 +23,7 @@ from librelane.steps.odb import AddRoutingObstructions, OdbpyStep
 from librelane.steps.openroad import DetailedPlacement, DetailedRouting, OpenROADStep
 from librelane.steps.step import Step
 
+from fabulous.fabric_generator.gds_generator.helper import get_layer_min_cuts
 from fabulous.fabric_generator.gds_generator.steps.timed_detailed_routing import (
     FABulousDetailedRoutingTimed,
 )
@@ -540,6 +541,22 @@ class FABulousClockViaArray(OdbpyStep):
             "far cuts through the narrow column alone.",
             default=[],
         ),
+        Variable(
+            "FABULOUS_CLOCK_VIA_ARRAY_SWEEP_INNER",
+            bool,
+            "Also sweep every layer between two via arrays that is not a "
+            "FABULOUS_CLOCK_VIA_ARRAY_WIDEN layer: no minimum-width jog stays between "
+            "two arrays.",
+            default=False,
+        ),
+        Variable(
+            "FABULOUS_CLOCK_VIA_ARRAY_PIN_COLUMNS",
+            bool,
+            "Put a via column on every shape of a pin the nets' vias land on (the "
+            "row driver's output fingers), joined by a strap on the upper layer. "
+            "Columns that miss the tech LEF's MINIMUMCUT rules are left out.",
+            default=False,
+        ),
         *_DRT_WRAPPER_VARS,
     ]
 
@@ -548,7 +565,11 @@ class FABulousClockViaArray(OdbpyStep):
         return _script("clock_via_array.py")
 
     def get_command(self) -> list[str]:
-        """Pass ports, cut count and the widen, sweep and hull layers to the script."""
+        """Pass ports, cut count, the widen, sweep and hull layers and pin columns.
+
+        With pin columns the tech LEF's MINIMUMCUT rules go along: a column must
+        meet them on its pin shape and on the strap.
+        """
         ports = self.config["FABULOUS_CLOCK_VIA_ARRAY_PORTS"]
         if not ports:
             raise ValueError(f"{self.id}: FABULOUS_CLOCK_VIA_ARRAY_PORTS is not set")
@@ -567,6 +588,13 @@ class FABulousClockViaArray(OdbpyStep):
             args += ["--sweep", layer]
         for layer in self.config["FABULOUS_CLOCK_VIA_ARRAY_HULL"]:
             args += ["--hull", layer]
+        if self.config["FABULOUS_CLOCK_VIA_ARRAY_SWEEP_INNER"]:
+            args.append("--sweep-inner")
+        if self.config["FABULOUS_CLOCK_VIA_ARRAY_PIN_COLUMNS"]:
+            args.append("--pin-columns")
+            for layer, rules in get_layer_min_cuts(self.config).items():
+                for cuts, width in rules:
+                    args += ["--min-cut", f"{layer}:{cuts}:{width}"]
         return super().get_command() + args
 
 

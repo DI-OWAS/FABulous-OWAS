@@ -1,5 +1,6 @@
 """Tests for the clock via array script (pure geometry and wire rewrite)."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -13,13 +14,21 @@ from fabulous.fabric_generator.gds_generator.script.clock_via_array import (
     Rewrite,
     ViaArray,
     ViaOp,
+    box_gap,
     box_spacing,
     centre_in_pin,
     column_enclosure,
+    cut_boxes,
+    grid_centre,
     jog,
+    max_cuts,
+    min_cuts_for,
     nearest_centre,
     notch_fill,
     overlaps,
+    parse_min_cut_rules,
+    pin_at,
+    pin_columns,
     sweep,
     touches,
     widen,
@@ -720,3 +729,293 @@ def test_box_spacing_rejects_two_widths_table() -> None:
     """A TWOWIDTHS table is not read, so the check refuses to guess."""
     with pytest.raises(SystemExit, match="TWOWIDTHS"):
         box_spacing(_spacing_layer(two_widths=True), (0, 0, 7340, 2390))
+
+
+# sg13cmos5l_buf_16 output pin X in DBU (LEF, cell frame): 6 full-height fingers,
+# 2 short finger pairs, the bars joining them
+BUF16_X = [
+    (7910, 2200, 8170, 3160),
+    (5870, 1050, 8170, 1220),
+    (7910, 610, 8170, 1220),
+    (2810, 2200, 8170, 2360),
+    (6890, 2200, 7150, 3160),
+    (6890, 610, 7150, 1220),
+    (5870, 610, 6130, 3160),
+    (4850, 610, 5110, 3160),
+    (3830, 610, 4090, 3160),
+    (2810, 610, 3070, 3160),
+    (1790, 1520, 3070, 1850),
+    (1790, 610, 2050, 3160),
+    (770, 2200, 2050, 2360),
+    (770, 610, 1030, 3160),
+]
+# Via1 cut spacing and manufacturing grid of sg13cmos5l (DBU)
+CUT_SPACE = 220
+GRID = 5
+
+
+@pytest.mark.parametrize(
+    ("shape", "expected"),
+    [
+        ((770, 610, 1030, 3160), 5),  # full finger, 2.55 um
+        ((6890, 2200, 7150, 3160), 2),  # short upper finger
+        ((6890, 610, 7150, 1220), 1),  # short lower finger
+        ((1790, 1520, 3070, 1850), 1),  # 0.33 um bar
+        ((2810, 2200, 8170, 2360), 0),  # 0.16 um bar
+        ((0, 0, 150, 3000), 0),  # narrower than a cut with its enclosure
+    ],
+)
+def test_max_cuts(via1: ViaArray, shape: tuple, expected: int) -> None:
+    """Cuts that fit a shape with the bottom enclosure, along the column."""
+    assert max_cuts(via1, shape) == expected
+
+
+def test_cut_boxes_centred(via1: ViaArray) -> None:
+    """An even column straddles its centre on the cut pitch."""
+    assert cut_boxes(via1, (1000, 1000)) == [
+        (905, 665, 1095, 855),
+        (905, 1145, 1095, 1335),
+    ]
+
+
+def test_pin_columns_on_buf16_fingers(via1: ViaArray) -> None:
+    """Every finger but the one with the router's column gets one, as tall as fits."""
+    main = (3960, 1680)
+    cols = pin_columns(via1, main, BUF16_X, CUT_SPACE, GRID)
+    centres = {c for _, c in cols}
+    full = {(x, 1885) for x in (900, 1920, 2940, 4980, 6000)}
+    assert full <= centres
+    assert (3960, 1885) not in centres
+    assert all(col.cuts == 5 for col, c in cols if c in full)
+    # short fingers and the 0.33 um bar get what fits, thin bars nothing
+    assert {(c, col.cuts) for col, c in cols if c not in full} == {
+        ((7020, 2680), 2),
+        ((8040, 2680), 2),
+        ((7020, 915), 1),
+        ((8040, 915), 1),
+        ((2430, 1685), 1),
+    }
+    cuts = cut_boxes(via1, main) + [b for col, c in cols for b in cut_boxes(col, c)]
+    for i, a in enumerate(cuts):
+        assert all(box_gap(a, b) >= CUT_SPACE for b in cuts[i + 1 :])
+
+
+def test_rewrite_pin_columns_strap_top_down(via1: ViaArray) -> None:
+    """A wire that comes down onto the pin gets the same strap on the upper layer."""
+    ops = [
+        PathOp("Metal2"),
+        PointOp(3960, 3000, None),
+        PointOp(3960, 1680, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+    ]
+    extra = [
+        (replace(via1, cuts=5), (900, 1885)),
+        (replace(via1, cuts=5), (6000, 1885)),
+    ]
+    rw = Rewrite({"Via1_XY": via1}, {3: (3960, 1680)}, {}, RULES, columns={3: extra})
+    rw.run(ops)
+    assert rw.straps == [("Metal2", (800, 780, 6100, 2990))]
+
+
+def test_rewrite_pin_columns_strap(via1: ViaArray) -> None:
+    """Extra columns are paths of their own; a strap joins all upper pads."""
+    ops = [
+        PathOp("Metal1"),
+        PointOp(3960, 1680, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal2"),
+        PointOp(3960, 1680, None),
+        PointOp(3960, 3000, None),
+    ]
+    extra = [
+        (replace(via1, cuts=5), (900, 1885)),
+        (replace(via1, cuts=5), (6000, 1885)),
+    ]
+    rw = Rewrite({"Via1_XY": via1}, {2: (3960, 1680)}, {}, RULES, columns={2: extra})
+    calls = rw.run(ops)
+    assert ("addVia", "fabulous_via1Array_5x1") in calls
+    i = calls.index(("addPoint", 900, 1885))
+    assert calls[i - 1 : i + 2] == [
+        ("newPath", "Metal1", "FIXED"),
+        ("addPoint", 900, 1885),
+        ("addVia", "fabulous_via1Array_5x1"),
+    ]
+    # Metal2 pads: column x half 100, 5 cuts y half 1105 (main 2 cuts: 385)
+    assert rw.straps == [("Metal2", (800, 780, 6100, 2990))]
+    assert rw.count["pin columns"] == 2
+    assert rw.count["pin column cuts"] == 10
+    _assert_rects_on_one_point_paths(calls)
+
+
+DRIVER = [(0, 0, 260, 3000), (1000, 0, 1260, 3000)]
+SINK = [(5000, 0, 5260, 600)]
+
+
+@pytest.mark.parametrize(
+    ("p", "expected"),
+    [((100, 1500), DRIVER), ((5100, 300), SINK), ((3000, 1500), [])],
+)
+def test_pin_at_takes_only_the_landed_pin(p: tuple[int, int], expected: list) -> None:
+    """Columns go on the pin under the via, never on other pins of the net."""
+    assert pin_at([DRIVER, SINK], p) == expected
+
+
+def test_pin_at_rejects_two_pins() -> None:
+    """A via over shapes of two pins has no pin of its own."""
+    with pytest.raises(SystemExit, match="lands on 2 pins"):
+        pin_at([DRIVER, [(0, 0, 500, 500)]], (100, 100))
+
+
+def test_covered_pins_rejects_rotated_cells() -> None:
+    """A rotated cell under a strap stops the script instead of a KeyError."""
+    inst = SimpleNamespace(
+        getName=lambda: "u1",
+        getOrient=lambda: "R90",
+        getBBox=lambda: _box("Metal1", (0, 0, 1000, 1000)),
+    )
+    block = SimpleNamespace(getInsts=lambda: [inst])
+    net = SimpleNamespace(getName=lambda: "clk")
+    covered_pins = clock_via_array._covered_pins  # noqa: SLF001
+    with pytest.raises(SystemExit, match="u1 is rotated"):
+        covered_pins(block, net, "Metal1", (0, 0, 500, 500))
+
+
+@pytest.mark.parametrize(
+    ("shape", "half", "expected"),
+    [
+        ((770, 610, 1030, 3160), (105, 1105), (900, 1880)),  # buf_16 finger
+        ((1000, 1000, 1190, 2600), (95, 145), None),  # centre x 1095 off grid
+        ((1000, 1000, 1200, 2600), (95, 145), (1100, 1800)),  # snap down fits
+        ((1000, 1000, 1195, 1295), (95, 145), (1100, 1150)),  # y snaps up
+    ],
+)
+def test_grid_centre_keeps_the_pad_inside(
+    shape: tuple[int, int, int, int],
+    half: tuple[int, int],
+    expected: tuple[int, int] | None,
+) -> None:
+    """A column centre on the grid never pushes its bottom pad out of the pin."""
+    c = grid_centre(shape, half, 10)
+    assert c == expected
+    if c is not None:
+        pad = (c[0] - half[0], c[1] - half[1], c[0] + half[0], c[1] + half[1])
+        assert shape[0] <= pad[0]
+        assert pad[2] <= shape[2]
+        assert shape[1] <= pad[1]
+        assert pad[3] <= shape[3]
+
+
+def test_pin_columns_skip_a_shape_the_grid_pushes_the_pad_out_of() -> None:
+    """With a pad half off the grid, a shape only as wide as the pad gets no column."""
+    via = ViaArray(
+        rule_name="via1Array",
+        bottom="Metal1",
+        cut="Via1",
+        top="Metal2",
+        cut_w=190,
+        cut_h=190,
+        pitch=480,
+        enc_bottom=(0, 50),
+        enc_top=(5, 50),
+        cuts=2,
+    )
+    shape = (1000, 1000, 1190, 2600)
+    assert pin_columns(via, (5000, 5000), [shape], 220, 10) == []
+
+
+def test_parse_min_cut_rules() -> None:
+    """LAYER:CUTS:WIDTH_UM per rule, widths in DBU."""
+    assert parse_min_cut_rules(
+        ("Metal2:2:1.4", "Metal2:4:5", "Metal1:2:1.4"), 1000
+    ) == {
+        "Metal2": [(2, 1400), (4, 5000)],
+        "Metal1": [(2, 1400)],
+    }
+
+
+@pytest.mark.parametrize("spec", ["Metal2:2", "Metal2:two:1.4", ":2:1.4", "M2:0:1.4"])
+def test_parse_min_cut_rules_rejects(spec: str) -> None:
+    """A malformed rule stops the script instead of being ignored."""
+    with pytest.raises(SystemExit, match="LAYER:CUTS:WIDTH_UM"):
+        parse_min_cut_rules((spec,), 1000)
+
+
+@pytest.mark.parametrize(
+    ("box", "expected"),
+    [
+        ((0, 0, 7340, 2295), 2),  # buf_16 strap: 2.295 um wide
+        ((0, 0, 7340, 1400), 2),  # exactly the rule width
+        ((0, 0, 7340, 1395), 1),  # narrower
+        ((0, 0, 6000, 6000), 4),  # the wider rule wins
+    ],
+)
+def test_min_cuts_for(box: tuple[int, int, int, int], expected: int) -> None:
+    """The most cuts any rule asks for at the box's width, 1 without a rule."""
+    assert min_cuts_for([(2, 1400), (4, 5000)], box) == expected
+    assert min_cuts_for([], box) == 1
+
+
+def _strap_columns(via1: ViaArray) -> tuple[list, list]:
+    ops = [
+        PathOp("Metal1"),
+        PointOp(3960, 1680, None),
+        ViaOp("Via1_XY", "Metal1", "Metal2"),
+        PathOp("Metal2"),
+        PointOp(3960, 1680, None),
+        PointOp(3960, 3000, None),
+    ]
+    extra = [
+        (replace(via1, cuts=5), (900, 1885)),
+        (replace(via1, cuts=5), (6000, 1885)),
+        (replace(via1, cuts=1), (7020, 915)),
+    ]
+    return ops, extra
+
+
+def test_rewrite_drops_columns_below_the_minimum_cut(via1: ViaArray) -> None:
+    """Under a strap wider than the rule, a 1-cut column is left out."""
+    ops, extra = _strap_columns(via1)
+    rw = Rewrite(
+        {"Via1_XY": via1},
+        {2: (3960, 1680)},
+        {},
+        RULES,
+        columns={2: extra},
+        min_cuts={"Metal2": [(2, 1400)]},
+    )
+    rw.run(ops)
+    assert rw.count["pin columns"] == 2
+    assert rw.count["pin columns below the minimum cut"] == 1
+    assert rw.straps == [("Metal2", (800, 780, 6100, 2990))]
+
+
+def test_rewrite_keeps_columns_without_a_rule(via1: ViaArray) -> None:
+    """Without MINIMUMCUT rules every column stays."""
+    ops, extra = _strap_columns(via1)
+    rw = Rewrite({"Via1_XY": via1}, {2: (3960, 1680)}, {}, RULES, columns={2: extra})
+    rw.run(ops)
+    assert rw.count["pin columns"] == 3
+
+
+def test_rewrite_rejects_a_main_array_below_the_minimum_cut(via1: ViaArray) -> None:
+    """The router's own array onto the strap must meet the rule too."""
+    ops, extra = _strap_columns(via1)
+    rw = Rewrite(
+        {"Via1_XY": via1},
+        {2: (3960, 1680)},
+        {},
+        RULES,
+        columns={2: extra},
+        min_cuts={"Metal2": [(3, 1400)]},
+    )
+    with pytest.raises(SystemExit, match="needs 3"):
+        rw.run(ops)
+
+
+def test_pin_columns_meet_the_bottom_rule(via1: ViaArray) -> None:
+    """A pin shape wider than the bottom rule gets no column with too few cuts."""
+    main = (3960, 1680)
+    cols = pin_columns(via1, main, BUF16_X, CUT_SPACE, GRID, [(2, 200)])
+    assert cols
+    assert all(col.cuts >= 2 for col, _ in cols)
+    assert (7020, 915) not in {c for _, c in cols}
