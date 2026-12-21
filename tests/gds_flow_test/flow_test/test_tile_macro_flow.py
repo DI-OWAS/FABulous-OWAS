@@ -684,6 +684,57 @@ class TestFABulousTileVerilogMacroFlowInit:
 
         assert not any(step.id == "KLayout.XOR" for step in flow.Steps)
 
+    @pytest.mark.parametrize("step_id", ["OpenROAD.RCX", "-openroad.rcx"])
+    def test_substituting_steps_renamed_rcx_raises(
+        self,
+        step_id: str,
+        mock_tile: MagicMock,
+        io_pin_config: Path,
+        mock_pdk_root: dict[str, Any],
+        base_config_file: Path,
+    ) -> None:
+        """A substitution of the old RCX step ID names the step that replaced it."""
+        base_config_file.write_text(
+            base_config_file.read_text()
+            + "\n"
+            + yaml.dump({"meta": {"substituting_steps": {step_id: "Misc.LoadBaseSDC"}}})
+        )
+
+        with pytest.raises(FlowException, match="FABulous.RCX"):
+            self._create_flow(
+                tile_type=mock_tile,
+                io_pin_config=io_pin_config,
+                mock_pdk_root=mock_pdk_root,
+                base_config_path=base_config_file,
+            )
+
+    def test_substituting_steps_old_rcx_as_replacement(
+        self,
+        mock_tile: MagicMock,
+        io_pin_config: Path,
+        mock_pdk_root: dict[str, Any],
+        base_config_file: Path,
+    ) -> None:
+        """The upstream RCX step can still replace `FABulous.RCX`."""
+        base_config_file.write_text(
+            base_config_file.read_text()
+            + "\n"
+            + yaml.dump(
+                {"meta": {"substituting_steps": {"FABulous.RCX": "OpenROAD.RCX"}}}
+            )
+        )
+
+        flow: FABulousTileVerilogMacroFlow = self._create_flow(
+            tile_type=mock_tile,
+            io_pin_config=io_pin_config,
+            mock_pdk_root=mock_pdk_root,
+            base_config_path=base_config_file,
+        )
+
+        ids = [step.id for step in flow.Steps]
+        assert "OpenROAD.RCX" in ids
+        assert "FABulous.RCX" not in ids
+
     def test_none_cast_to_no_opt(
         self,
         mock_tile: MagicMock,

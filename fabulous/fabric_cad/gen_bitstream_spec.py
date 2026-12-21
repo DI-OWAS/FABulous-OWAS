@@ -295,8 +295,10 @@ def generateBitstreamSpec(fabric: Fabric) -> dict[str, dict]:
         st_encode_dict = [-1] * (logical_frames * fabric.frameBitsPerRow)
         st_mask_dic: dict[int, str] = {}
         if st_config_bits > 0:
+            st_csv = super_tile.tileDir.parent / f"{super_tile.name}_ConfigMem.csv"
+            specData[CONFIGMEM_HASH_KEY][_project_path(st_csv)] = _sha256(st_csv)
             st_config_mem_list = parseConfigMem(
-                super_tile.tileDir.parent / f"{super_tile.name}_ConfigMem.csv",
+                st_csv,
                 logical_frames,
                 fabric.frameBitsPerRow,
                 st_config_bits,

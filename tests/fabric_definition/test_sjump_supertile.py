@@ -6,12 +6,16 @@ tile from its child tiles: SJUMP port expansion, `Tile.get_sjump_ports`,
 `Fabric.__post_init__`.
 """
 
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from fabulous.fabric_cad.gen_bitstream_spec import generateBitstreamSpec
+from fabulous.fabric_cad.gen_bitstream_spec import (
+    CONFIGMEM_HASH_KEY,
+    generateBitstreamSpec,
+)
 from fabulous.fabric_cad.gen_npnr_model import genNextpnrModel
 from fabulous.fabric_definition.define import IO, Direction, Side
 from fabulous.fabric_definition.fabric import Fabric
@@ -402,6 +406,15 @@ class TestGenBitstreamSpecSupertileMux:
         # (s3) is all-ones, the first (s0) all-zeros, on frame bits 30/31.
         assert master_specs["s3.SUPER_A0"] == {30: "1", 31: "1"}
         assert master_specs["s0.SUPER_A0"] == {30: "0", 31: "0"}
+
+    def test_supertile_configmem_csv_hash_recorded(
+        self, spec: dict, tmp_path: Path
+    ) -> None:
+        csv_path = tmp_path / "DSP_ConfigMem.csv"
+        hashes = {Path(p).name: sha for p, sha in spec[CONFIGMEM_HASH_KEY].items()}
+        assert hashes == {
+            csv_path.name: hashlib.sha256(csv_path.read_bytes()).hexdigest()
+        }
 
     def test_supertile_mask_merged_into_master_framemap(self, spec: dict) -> None:
         # The master tile has no config bits of its own, yet the supertile's

@@ -5,16 +5,9 @@ configuration bit is free (`<tile>_ConfigMem.csv`). The remap keeps every frame'
 used-bit mask and permutes the bit indices between slots to shorten the frame data
 (`FrameData[b]` plus its pin) and frame enable nets, measured as rectilinear MST length.
 A remapped netlist places differently, so `remap_rounds` alternates placement and remap.
-
-Usage::
-
-    python -m fabulous.fabric_generator.gen_fabric.configmem_remap \
-        --latches latches.json --csv LUT4AB_ConfigMem.csv --out new.csv
 """
 
-import argparse
 import csv
-import json
 import random
 from collections import defaultdict
 from collections.abc import Callable
@@ -28,7 +21,7 @@ Slot = tuple[int, int]
 
 DATA_PORT = "FrameData"
 
-# defaults of the tile flow Variables FABULOUS_CONFIGMEM_REMAP_* and of the CLI
+# defaults of the tile flow Variables FABULOUS_CONFIGMEM_REMAP_*
 REMAP_ITERATIONS = 1_000_000
 REMAP_RADIUS_UM = 60
 REMAP_SEED = 1
@@ -494,30 +487,3 @@ def remap_rounds(
             f"converging: last gain {last_gain}, minimum gain {min_gain:.1%}"
         )
     return result
-
-
-def main() -> None:
-    """Remap one csv on one latch dump (no re-placement)."""
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--latches", type=Path, required=True, help="latch dump JSON")
-    ap.add_argument("--csv", dest="csv_path", type=Path, required=True)
-    ap.add_argument("--out", dest="out_path", type=Path, required=True)
-    ap.add_argument("--iterations", type=int, default=REMAP_ITERATIONS)
-    ap.add_argument(
-        "--radius", type=float, default=REMAP_RADIUS_UM, help="max swap distance, um"
-    )
-    ap.add_argument("--seed", type=int, default=REMAP_SEED)
-    a = ap.parse_args()
-    rows, slots = read_csv(a.csv_path)
-    placement = parse_latch_dump(json.loads(a.latches.read_text()), slots)
-    new = remap(slots, placement, a.iterations, a.radius, a.seed)
-    write_csv(a.out_path, rows, new)
-    before, after = costs(slots, placement), costs(new, placement)
-    logger.info(
-        f"frame data MST {before[0] / 1000:.1f} -> {after[0] / 1000:.1f} mm, "
-        f"frame enable MST {before[1] / 1000:.1f} -> {after[1] / 1000:.1f} mm"
-    )
-
-
-if __name__ == "__main__":
-    main()

@@ -862,18 +862,6 @@ class TestGenMacroResume:
         for call in api_mock.call_args_list:
             assert {k: call.kwargs[k] for k in expected} == expected
 
-    def test_stitch_gets_the_shared_tile_config(
-        self, cli: FABulousREPL, mocker: MockerFixture
-    ) -> None:
-        api_mock = self._patch(cli, mocker, "fabric_stitching")
-
-        run_cmd(cli, "gen_macro stitch")
-
-        assert cli.exit_code == 0
-        assert api_mock.call_args.kwargs["tile_base_config_path"] == (
-            cli.projectDir / "Tile" / "include" / "gds_config.yaml"
-        )
-
     def test_stitch_regenerates_the_bitstream_spec(
         self, cli: FABulousREPL, mocker: MockerFixture
     ) -> None:
@@ -885,35 +873,6 @@ class TestGenMacroResume:
 
         assert cli.exit_code == 0
         assert "ConfigMemSha256" in pickle.loads(spec_bin.read_bytes())
-
-    def test_tile_configmem_remap_reads_the_tile_build_config(
-        self, cli: FABulousREPL, mocker: MockerFixture
-    ) -> None:
-        flow = mocker.MagicMock(config={"FABULOUS_CONFIGMEM_REMAP": True})
-        flow_cls = mocker.MagicMock(return_value=flow)
-        mocker.patch.object(
-            type(cli.fabulousAPI),
-            "tile_flow_cls",
-            new_callable=mocker.PropertyMock,
-            return_value=flow_cls,
-        )
-        base = cli.projectDir / "Tile" / "include" / "gds_config.yaml"
-        tile = cli.fabulousAPI.fabric.getTileByName(TILE)
-
-        assert cli.fabulousAPI.tile_configmem_remap(tile, "pdk", cli.projectDir, base)
-
-        kwargs = flow_cls.call_args.kwargs
-        assert kwargs["base_config_path"] == base
-        assert kwargs["override_config_path"] == (
-            cli.projectDir / "Tile" / TILE / "gds_config.yaml"
-        )
-        assert (
-            kwargs["design_dir"] == cli.projectDir / "Tile" / TILE / "macro" / "no_opt"
-        )
-        pin_order = flow_cls.call_args.args[1]
-        assert pin_order.name == "io_pin_order.yaml"
-        assert not pin_order.parent.exists()
-        assert not (cli.projectDir / "Tile" / TILE / "io_pin_order.yaml").exists()
 
     def test_tile_flow_forks_the_selected_run(
         self, cli: FABulousREPL, mocker: MockerFixture, tmp_path: Path

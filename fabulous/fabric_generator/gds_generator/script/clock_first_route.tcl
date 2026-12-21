@@ -70,6 +70,15 @@ proc clock_first_route {nets tag {sig_min ""}} {
     source $::env(SCRIPTS_DIR)/openroad/common/set_routing_layers.tcl
 }
 
+# east end of strip NAME without an east pin: its last drop box, "" when it has no drop
+proc clock_strip_end_x {drops name} {
+    set x1 ""
+    foreach d $drops {
+        if { [[lindex $d 0] getName] == $name } { set x1 [expr {$x1 == "" ? [lindex $d 4] : max($x1, [lindex $d 4])}] }
+    }
+    return $x1
+}
+
 set strips {}
 set others {}
 foreach name $names {
@@ -97,11 +106,7 @@ if { [llength $strips] } {
         if { [file exists $drc] } {
             set rects {}
             foreach name $strips {
-                set x1 ""
-                foreach d $drops {
-                    if { [[lindex $d 0] getName] == $name } { set x1 [expr {$x1 == "" ? [lindex $d 4] : max($x1, [lindex $d 4])}] }
-                }
-                set r [clock_strip_rect [$block findNet $name] $x1]
+                set r [clock_strip_rect [$block findNet $name] [clock_strip_end_x $drops $name]]
                 if { $r != "" } { lappend rects $r }
             }
             lassign [clock_strip_drc_uncovered $drc $block $rects] n cov
@@ -117,12 +122,7 @@ if { [llength $strips] } {
     foreach obs $fence { odb::dbObstruction_destroy $obs }
     set open [clock_strip_merge_drops $drops]
     foreach name $strips {
-        # a strip without an east pin ends at its last drop box
-        set x1 ""
-        foreach d $drops {
-            if { [[lindex $d 0] getName] == $name } { set x1 [expr {$x1 == "" ? [lindex $d 4] : max($x1, [lindex $d 4])}] }
-        }
-        clock_strip_draw $block [$block findNet $name] $x1
+        clock_strip_draw $block [$block findNet $name] [clock_strip_end_x $drops $name]
     }
     if { $open } {
         puts "\[ERROR\] clock-first routing: $open drop(s) not routed"

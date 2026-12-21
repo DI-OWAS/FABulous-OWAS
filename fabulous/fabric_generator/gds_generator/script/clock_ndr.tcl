@@ -1,5 +1,5 @@
 # Assign a spacing non-default rule to the clock nets.
-# Clock nets: the nets of FABULOUS_CLOCK_PORTS plus every net reached through cells with
+# Clock nets: the nets of FABULOUS_CLOCK_PORTS (each must exist) plus every net reached through cells with
 # exactly one signal input and one signal output (buffers, inverters).
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 read_current_odb
@@ -19,8 +19,8 @@ set todo {}
 foreach port $::env(FABULOUS_CLOCK_PORTS) {
     set bterm [$block findBTerm $port]
     if { $bterm == "NULL" || [$bterm getNet] == "NULL" } {
-        puts "\[WARNING\] clock port $port not found"
-        continue
+        puts "\[ERROR\] clock port $port not found or without a net"
+        exit 1
     }
     lappend todo [$bterm getNet]
 }

@@ -27,9 +27,6 @@ from fabulous.fabric_generator.gds_generator.helper import (
     merge_layered_substitutions,
     round_die_area,
 )
-from fabulous.fabric_generator.gds_generator.steps import (  # noqa: F401 (registers the optional steps)
-    physical_opt,
-)
 from fabulous.fabric_generator.gds_generator.steps.tile_area_opt import OptMode
 from fabulous.fabric_generator.gen_fabric.configmem_remap import (
     REMAP_ITERATIONS,

@@ -9,6 +9,7 @@ nearest to REF's centre, clear of the obstructions and other pins on its layer (
 row clock input level with its row's strip pin, so the row driver drives it straight).
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 import click
@@ -24,6 +25,36 @@ def _track_positions(block: Any, layer: Any, horizontal: bool) -> list[int]:  # 
             continue
         return list(grid.getGridY() if horizontal else grid.getGridX())
     raise click.ClickException(f"No track grid for layer {layer.getName()}")
+
+
+def _first_clear_track(
+    tracks: list[int],
+    half: int,
+    spacing: int,
+    along: tuple[int, int],
+    normal: tuple[int, int],
+    blockers: Sequence[Sequence[int]],
+    horizontal: bool,
+) -> int | None:
+    """Return the first track whose pin keeps `spacing` to the die and the blockers.
+
+    `along` is the die extent across the tracks, `normal` the pin extent along the
+    edge normal, `blockers` the (x1, y1, x2, y2) shapes on the pin's layer.
+    """
+    m_lo, m_hi = normal[0] - spacing, normal[1] + spacing
+    for c in tracks:
+        t_lo, t_hi = c - half - spacing, c + half + spacing
+        # spacing to the keep-out strip along the parallel die edge: a pin on the
+        # first track cannot be reached without a spacing violation
+        if t_lo < along[0] or t_hi > along[1]:
+            continue
+        for x1, y1, x2, y2 in blockers:
+            tx1, tx2, nx1, nx2 = (y1, y2, x1, x2) if horizontal else (x1, x2, y1, y2)
+            if t_lo < tx2 and tx1 < t_hi and m_lo < nx2 and nx1 < m_hi:
+                break
+        else:
+            return c
+    return None
 
 
 @click.option("--layer", "layer_name", required=True, type=str)
@@ -81,7 +112,7 @@ def clock_pin_layer(
     obs = [[round(float(v) * dbu) for v in o.split(",")] for o in obstructions]
     # The flow adds thin keep-out strips just outside the die edges. The one at the
     # pin's own edge always touches the pin; the two edges parallel to the pin's track
-    # are checked in clear() instead (track spacing to the die edge).
+    # are checked in _first_clear_track() instead (track spacing to the die edge).
     inside = [
         o
         for o in obs
@@ -133,29 +164,6 @@ def clock_pin_layer(
             (die.yMin(), die.yMax()) if horizontal_layer else (die.xMin(), die.xMax())
         )
 
-        def clear(
-            c: int,
-            half: int = half,
-            a_lo: int = a_lo,
-            a_hi: int = a_hi,
-            n_lo: int = n_lo,
-            n_hi: int = n_hi,
-            horizontal_layer: bool = horizontal_layer,
-        ) -> bool:
-            t_lo, t_hi = c - half - spacing, c + half + spacing
-            # spacing to the keep-out strip along the parallel die edge: a pin on the
-            # first track cannot be reached without a spacing violation
-            if t_lo < a_lo or t_hi > a_hi:
-                return False
-            m_lo, m_hi = n_lo - spacing, n_hi + spacing
-            for x1, y1, x2, y2 in inside:
-                tx1, tx2, nx1, nx2 = (
-                    (y1, y2, x1, x2) if horizontal_layer else (x1, x2, y1, y2)
-                )
-                if t_lo < tx2 and tx1 < t_hi and m_lo < nx2 and nx1 < m_hi:
-                    return False
-            return True
-
         old = cy if horizontal_layer else cx
         if row_pitch > 0:
             # the track pitch need not divide the row pitch, so abutted pins of other
@@ -166,7 +174,15 @@ def clock_pin_layer(
             row = (old - o) // p
             tracks = [o + row * p + (t - o) for t in tracks if o <= t < o + p]
         candidates = sorted(tracks, key=lambda t: abs(t - old))
-        new = next((t for t in candidates if clear(t)), None)
+        new = _first_clear_track(
+            candidates,
+            half,
+            spacing,
+            (a_lo, a_hi),
+            (n_lo, n_hi),
+            inside,
+            horizontal_layer,
+        )
         if new is None:
             raise click.ClickException(f"{name}: no free track on {layer_name}")
 
@@ -253,21 +269,12 @@ def _align_pin(block: Any, spec: str, clearance: int) -> None:  # noqa: ANN401
         and o[3] > die.yMin()
     ]
 
-    def clear(c: int) -> bool:
-        t_lo, t_hi = c - half - spacing, c + half + spacing
-        if t_lo < a_lo or t_hi > a_hi:
-            return False
-        m_lo, m_hi = n_lo - spacing, n_hi + spacing
-        for x1, y1, x2, y2 in blockers:
-            tx1, tx2, nx1, nx2 = (y1, y2, x1, x2) if horizontal else (x1, x2, y1, y2)
-            if t_lo < tx2 and tx1 < t_hi and m_lo < nx2 and nx1 < m_hi:
-                return False
-        return True
-
     tracks = sorted(
         _track_positions(block, layer, horizontal), key=lambda t: abs(t - target)
     )
-    new = next((t for t in tracks if clear(t)), None)
+    new = _first_clear_track(
+        tracks, half, spacing, (a_lo, a_hi), (n_lo, n_hi), blockers, horizontal
+    )
     if new is None:
         raise click.ClickException(
             f"{name}: no free track on {layer.getName()} near {ref}"

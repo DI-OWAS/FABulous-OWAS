@@ -346,6 +346,10 @@ def get_routing_obstructions(
     return result
 
 
+# LibreLane steps these flows replace under a new ID: lower-case old ID -> new ID
+RENAMED_STEP_IDS = {"openroad.rcx": "FABulous.RCX"}
+
+
 def merge_layered_substitutions(
     config_sources: list[Any],
 ) -> SubstitutionsObject | None:
@@ -380,6 +384,14 @@ def merge_layered_substitutions(
             if isinstance(meta.substituting_steps, dict)
             else meta.substituting_steps
         )
+        for step_id, _ in items:
+            # LibreLane matches step IDs case-insensitively
+            old_id = step_id.lstrip("+-").lower()
+            if old_id in RENAMED_STEP_IDS:
+                raise FlowException(
+                    f"meta.substituting_steps names '{step_id}', but this flow runs "
+                    f"'{RENAMED_STEP_IDS[old_id]}' in its place: use that ID"
+                )
         merged.extend(items)
     return merged or None
 
