@@ -2,12 +2,14 @@
 """Download-and-exec wrapper for a pinned svlint release.
 
 Downloads the pinned svlint archive into a user cache on first call, then execs
-svlint with the original arguments.
+svlint with the original arguments. The archive comes straight from the release's
+download URL and must match its pinned sha256: no GitHub API call, whose
+unauthenticated rate limit fails CI runners on shared IPs.
 """
 
 from __future__ import annotations
 
-import json
+import hashlib
 import os
 import platform
 import shutil
@@ -31,21 +33,35 @@ else:
     fcntl = None  # type: ignore[assignment]
 
 SVLINT_VERSION = "v0.9.5"
-RELEASE_API_URL = (
-    "https://api.github.com/repos/dalance/svlint/releases/tags/" + SVLINT_VERSION
-)
+RELEASE_URL = "https://github.com/dalance/svlint/releases/download/" + SVLINT_VERSION
 
-PLATFORM_TOKENS = {
-    "Linux": ("lnx",),
-    "Darwin": ("mac",),
-    "Windows": ("win",),
+PLATFORM_NAMES = {
+    "Linux": "lnx",
+    "Darwin": "mac",
+    "Windows": "win",
 }
 
-ARCH_TOKENS = {
-    "x86_64": ("x86_64", "amd64"),
-    "AMD64": ("x86_64", "amd64"),
-    "aarch64": ("aarch64", "arm64"),
-    "arm64": ("aarch64", "arm64"),
+ARCH_NAMES = {
+    "x86_64": "x86_64",
+    "AMD64": "x86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+}
+
+# sha256 of every release asset (the release's own digests); update with SVLINT_VERSION
+ASSET_SHA256 = {
+    "svlint-v0.9.5-aarch64-mac.zip": (
+        "d032be600f0ee04130e0663daa05da3cc562d3d34bbc4305d6b70cb99310c6df"
+    ),
+    "svlint-v0.9.5-x86_64-lnx.zip": (
+        "0bbb3850b8ef604d7ccf25c2b0d2a751154ac2e18b2a12753ae1648f237a8ceb"
+    ),
+    "svlint-v0.9.5-x86_64-mac.zip": (
+        "53838f356862b6492777347999ccf44c1b44bc78f51cb032759b9e17bd213519"
+    ),
+    "svlint-v0.9.5-x86_64-win.zip": (
+        "7ec5c8a1808ca656ff0b4a2d64e42102d696a71fd9e36b51249804b377cc22d4"
+    ),
 }
 
 DOWNLOAD_ATTEMPTS = 5
@@ -60,34 +76,27 @@ def cache_dir() -> Path:
     return Path(root) / "fabulous-svlint" / SVLINT_VERSION
 
 
-def platform_asset_tokens() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return platform and architecture tokens for the current machine."""
+def asset_name() -> str:
+    """Return the release asset for the current platform and architecture."""
     system = platform.system()
     machine = platform.machine()
-    if system not in PLATFORM_TOKENS:
+    if system not in PLATFORM_NAMES:
         sys.exit(f"svlint_wrapper: unsupported platform {system}")
-    if machine not in ARCH_TOKENS:
+    if machine not in ARCH_NAMES:
         sys.exit(f"svlint_wrapper: unsupported architecture {machine}")
-    return PLATFORM_TOKENS[system], ARCH_TOKENS[machine]
+    name = f"svlint-{SVLINT_VERSION}-{ARCH_NAMES[machine]}-{PLATFORM_NAMES[system]}.zip"
+    if name not in ASSET_SHA256:
+        sys.exit(f"svlint_wrapper: no pinned sha256 for release asset {name}")
+    return name
 
 
-def pick_asset(assets: list[dict[str, object]]) -> str:
-    """Choose the release asset matching the current platform and architecture."""
-    platform_tokens, arch_tokens = platform_asset_tokens()
-    for asset in assets:
-        name = str(asset.get("name", "")).lower()
-        url = asset.get("browser_download_url")
-        if not isinstance(url, str):
-            continue
-        if "svlint" not in name:
-            continue
-        if not any(token in name for token in platform_tokens):
-            continue
-        if not any(token in name for token in arch_tokens):
-            continue
-        if name.endswith((".zip", ".tar.gz", ".tgz")):
-            return url
-    sys.exit("svlint_wrapper: no release asset matches this platform")
+def verify_sha256(archive: Path, name: str) -> None:
+    """Exit unless ``archive`` has the pinned sha256 of release asset ``name``."""
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != ASSET_SHA256[name]:
+        sys.exit(
+            f"svlint_wrapper: {name} has sha256 {digest}, expected {ASSET_SHA256[name]}"
+        )
 
 
 @contextmanager
@@ -105,28 +114,6 @@ def file_lock(path: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
-
-
-def fetch_json(url: str) -> dict[str, object]:
-    """Fetch a JSON document, retrying transient errors."""
-    last_exc: Exception | None = None
-    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
-        msg = f"svlint_wrapper: fetching {url} "
-        msg += f"(attempt {attempt}/{DOWNLOAD_ATTEMPTS})\n"
-        sys.stderr.write(msg)
-        try:
-            with urllib.request.urlopen(url, timeout=60) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            last_exc = e
-            if e.code not in TRANSIENT_STATUSES:
-                raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            last_exc = e
-        time.sleep(DOWNLOAD_BACKOFF_SECONDS * (2 ** (attempt - 1)))
-    raise RuntimeError(
-        f"svlint_wrapper: fetch failed after {DOWNLOAD_ATTEMPTS} attempts: {last_exc}",
-    )
 
 
 def fetch_archive(url: str, dest_dir: Path) -> Path:
@@ -170,16 +157,13 @@ def extract_archive(archive: Path, dest: Path) -> None:
 
 
 def download(dest: Path) -> None:
-    """Fetch the svlint release archive and extract it into ``dest`` atomically."""
-    release = fetch_json(RELEASE_API_URL)
-    assets = release.get("assets")
-    if not isinstance(assets, list):
-        sys.exit("svlint_wrapper: release response does not contain assets")
-    url = pick_asset(assets)
+    """Fetch the svlint release archive, check it and extract it into ``dest``."""
+    name = asset_name()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    archive = fetch_archive(url, dest.parent)
+    archive = fetch_archive(f"{RELEASE_URL}/{name}", dest.parent)
     staging = Path(tempfile.mkdtemp(dir=dest.parent, prefix=".staging-"))
     try:
+        verify_sha256(archive, name)
         extract_archive(archive, staging)
         staging.rename(dest)
     finally:
