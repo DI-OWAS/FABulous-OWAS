@@ -239,6 +239,40 @@ class TestUserCLKPortPerChain:
             parseFabricCSV(str(self._set_value(project, "yes")))
 
 
+class TestUserCLKoAtExitEdge:
+    """`UserCLKoAtExitEdge` sets `Fabric.user_clk_out_at_exit_edge`; absent = TRUE."""
+
+    @staticmethod
+    def _set_value(project: Path, value: str) -> Path:
+        csv = project / "fabric.csv"
+        csv.write_text(
+            csv.read_text().replace(
+                "ParametersBegin,",
+                f"ParametersBegin,\nUserCLKoAtExitEdge,{value},",
+                1,
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+        return csv
+
+    @pytest.mark.parametrize(("value", "expected"), [("TRUE", True), ("FALSE", False)])
+    def test_value_is_parsed(self, project: Path, value: str, expected: bool) -> None:
+        init_context(project)
+        fabric = parseFabricCSV(str(self._set_value(project, value)))
+        assert fabric.user_clk_out_at_exit_edge is expected
+
+    def test_default_is_true(self, project: Path) -> None:
+        init_context(project)
+        fabric = parseFabricCSV(str(project / "fabric.csv"))
+        assert fabric.user_clk_out_at_exit_edge is True
+
+    def test_invalid_value_raises(self, project: Path) -> None:
+        init_context(project)
+        with pytest.raises(InvalidFabricParameter, match="UserCLKoAtExitEdge"):
+            parseFabricCSV(str(self._set_value(project, "yes")))
+
+
 @pytest.mark.parametrize("prefix", ["", "MUL_"])
 def test_supertile_bel_add_as_custom_prim(project: Path, prefix: str) -> None:
     """A supertile BEL flagged `ADD_AS_CUSTOM_PRIM` lands in `custom_prims.v`."""

@@ -15,6 +15,8 @@ Key features:
 
 from collections.abc import Generator
 
+from loguru import logger
+
 from fabulous.custom_exception import InvalidFabricDefinition
 from fabulous.fabric_definition.define import (
     IO,
@@ -95,6 +97,46 @@ def user_clk_chain_heads(fabric: Fabric) -> list[tuple[int, int]]:
             if tile is not None and grid_at(fabric.tile, x + dx, y + dy) is None:
                 heads.append((x, y))
     return heads
+
+
+def user_clk_out_dropped_tiles(fabric: Fabric) -> frozenset[str]:
+    """Return the tile types that get no UserCLKo port and no clock pass buffer.
+
+    With `fabric.user_clk_out_at_exit_edge` False, a tile type qualifies when no
+    instance has a tile on its clock exit side, so its UserCLKo drives nothing. A
+    type with both kinds of instance keeps the port, so a type never splits into two
+    variants. Supertile subtiles count as their own tile types.
+
+    Parameters
+    ----------
+    fabric : Fabric
+        The fabric whose grid is scanned.
+
+    Returns
+    -------
+    frozenset[str]
+        Names of the tile types without UserCLKo; empty when the switch is True or
+        UserCLK is disabled.
+    """
+    if fabric.user_clk_out_at_exit_edge or fabric.disableUserCLK:
+        return frozenset()
+    dx, dy = USER_CLK_PREDECESSOR[fabric.userCLKSide]
+    at_exit_edge: set[str] = set()
+    with_successor: set[str] = set()
+    for y, row in enumerate(fabric.tile):
+        for x, tile in enumerate(row):
+            if tile is None:
+                continue
+            if grid_at(fabric.tile, x - dx, y - dy) is None:
+                at_exit_edge.add(tile.name)
+            else:
+                with_successor.add(tile.name)
+    for name in sorted(at_exit_edge & with_successor):
+        logger.info(
+            f"Tile {name} keeps UserCLKo: some instances feed a successor, others "
+            "sit at the clock exit edge"
+        )
+    return frozenset(at_exit_edge - with_successor)
 
 
 def user_clk_head_net(fabric: Fabric, x: int, y: int) -> str:
@@ -221,9 +263,12 @@ def generateFabric(writer: CodeGenerator, fabric: Fabric) -> None:
     # VHDL signal declarations
     writer.addComment("signal declarations", onNewLine=True, end="\n")
 
+    user_clk_out_dropped = user_clk_out_dropped_tiles(fabric)
     if not fabric.disableUserCLK:
         for y, row in enumerate(fabric.tile):
-            for x, _tile in enumerate(row):
+            for x, tile in enumerate(row):
+                if tile is not None and tile.name in user_clk_out_dropped:
+                    continue
                 writer.addConnectionScalar(f"Tile_X{x}Y{y}_UserCLKo")
 
     writer.addComment("configuration signal declarations", onNewLine=True, end="\n")
@@ -462,7 +507,8 @@ def generateFabric(writer: CodeGenerator, fabric: Fabric) -> None:
                         portsPairs.append(("UserCLK", user_clk_head_net(fabric, x, y)))
 
                     # for userCLKo
-                    portsPairs.append(("UserCLKo", f"Tile_X{x}Y{y}_UserCLKo"))
+                    if tile.name not in user_clk_out_dropped:
+                        portsPairs.append(("UserCLKo", f"Tile_X{x}Y{y}_UserCLKo"))
                 else:
                     for i, j in tileLocationOffset:
                         # prefix for super tile port
@@ -488,7 +534,9 @@ def generateFabric(writer: CodeGenerator, fabric: Fabric) -> None:
                         # consumer is outside the supertile
                         sx = x + i - dx
                         sy = y + j - dy
-                        if (sx, sy) not in superTileLoc:
+                        sub_name = fabric.tile[y + j][x + i].name
+                        on_boundary = (sx, sy) not in superTileLoc
+                        if on_boundary and sub_name not in user_clk_out_dropped:
                             portsPairs.append(
                                 (f"{pre}UserCLKo", f"Tile_X{x + i}Y{y + j}_UserCLKo")
                             )

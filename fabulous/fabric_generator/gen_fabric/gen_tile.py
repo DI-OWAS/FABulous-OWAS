@@ -83,6 +83,7 @@ def generateTile(
     disable_user_clk: bool = False,
     config_bit_mode: ConfigBitMode = ConfigBitMode.FRAME_BASED,
     frame_strobe_encoding: FrameStrobeEncoding | None = None,
+    user_clk_out: bool = True,
 ) -> None:
     """Generate the RTL code for a tile given the tile object.
 
@@ -132,6 +133,9 @@ def generateTile(
         The configuration bit mode to use (frame-based or FlipFlop chain)
     frame_strobe_encoding : FrameStrobeEncoding | None
         Optional frame encoding; affects emulation storage, not physical ports.
+    user_clk_out : bool
+        If False, the tile gets no UserCLKo port and no clock pass buffer
+        (`clk_buf`): no instance of it feeds a tile on its clock exit side.
 
     Raises
     ------
@@ -215,7 +219,8 @@ def generateTile(
 
     if not disable_user_clk:
         writer.addPortScalar("UserCLK", IO.INPUT, indentLevel=2)
-        writer.addPortScalar("UserCLKo", IO.OUTPUT, indentLevel=2)
+        if user_clk_out:
+            writer.addPortScalar("UserCLKo", IO.OUTPUT, indentLevel=2)
 
     if config_bit_mode == ConfigBitMode.FRAME_BASED:
         writer.addPortVector("FrameData", IO.INPUT, "FrameBitsPerRow-1", indentLevel=2)
@@ -435,7 +440,7 @@ def generateTile(
 
             added.add((port.source_name, port.destination_name))
 
-    if not disable_user_clk:
+    if not disable_user_clk and user_clk_out:
         writer.addInstantiation(
             "clk_buf",
             "inst_clk_buf",
@@ -671,6 +676,7 @@ def generateSuperTile(
     config_bit_mode: ConfigBitMode = ConfigBitMode.FRAME_BASED,
     user_clk_side: Side = Side.SOUTH,
     frame_strobe_encoding: FrameStrobeEncoding | None = None,
+    user_clk_out_dropped: frozenset[str] = frozenset(),
 ) -> None:
     """Generate a super tile wrapper for given super tile.
 
@@ -701,6 +707,9 @@ def generateSuperTile(
         opposite side. Default SOUTH (S->N ladder).
     frame_strobe_encoding : FrameStrobeEncoding | None
         Optional frame encoding; affects emulation storage, not physical ports.
+    user_clk_out_dropped : frozenset[str]
+        Subtile types without a UserCLKo port (`user_clk_out_dropped_tiles`): the
+        wrapper exposes no UserCLKo for them and leaves it unconnected.
 
     Raises
     ------
@@ -710,7 +719,8 @@ def generateSuperTile(
         generation first.
     InvalidSupertileDefinition
         If an input on an inner edge has no output of the same channel on the
-        neighbouring subtile.
+        neighbouring subtile, or a subtile in `user_clk_out_dropped` feeds the clock
+        of another subtile.
     """
     writer.addHeader(f"{superTile.name}")
     writer.addParameterStart(indentLevel=1)
@@ -835,7 +845,14 @@ def generateSuperTile(
             for x, tile in enumerate(row):
                 if tile is None:
                     continue
-                if grid_at(superTile.tileMap, x - dx, y - dy) is None:
+                has_successor = grid_at(superTile.tileMap, x - dx, y - dy) is not None
+                if tile.name in user_clk_out_dropped:
+                    if has_successor:
+                        raise InvalidSupertileDefinition(
+                            f"Subtile {tile.name} of {superTile.name} has no "
+                            "UserCLKo but feeds the clock of the next subtile."
+                        )
+                elif not has_successor:
                     writer.addPortScalar(
                         f"Tile_X{x}Y{y}_UserCLKo", IO.OUTPUT, indentLevel=2
                     )
@@ -1046,7 +1063,8 @@ def generateSuperTile(
                     ports_pairs.append(("UserCLK", f"Tile_X{x + dx}Y{y + dy}_UserCLKo"))
                 else:
                     ports_pairs.append(("UserCLK", f"Tile_X{x}Y{y}_UserCLK"))
-                ports_pairs.append(("UserCLKo", f"Tile_X{x}Y{y}_UserCLKo"))
+                if tile.name not in user_clk_out_dropped:
+                    ports_pairs.append(("UserCLKo", f"Tile_X{x}Y{y}_UserCLKo"))
             if config_bit_mode == ConfigBitMode.FRAME_BASED:
                 # add connection for frameData, frameStrobe
                 if (
