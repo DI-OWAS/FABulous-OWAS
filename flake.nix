@@ -50,7 +50,8 @@
       flake = false;
     };
     nextpnr-src = {
-      url = "github:YosysHQ/nextpnr";
+      # pinned: constant-driver fix (1daf1f5c) for FAB-mapper Router2 routing, same rev as the subsystem generate_bitstream.py
+      url = "github:YosysHQ/nextpnr/42fc4d5bc608120f601df83666a9507557414346";
       flake = false;
     };
     fabulator-src = {

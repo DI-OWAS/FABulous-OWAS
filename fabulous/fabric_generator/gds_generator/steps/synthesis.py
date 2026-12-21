@@ -22,6 +22,13 @@ class FABulousSynthesis(Synthesis):
             "and reports. Unset or null uses the standard LibreLane script.",
             default=None,
         ),
+        Variable(
+            "FABULOUS_SYNTH_RECIPE_OPTIONS",
+            dict[str, str] | None,
+            "Free-form options passed through to the FABULOUS_SYNTH_SCRIPT recipe "
+            "(it reads them from its config). Ignored by the standard script.",
+            default=None,
+        ),
     ]
 
     def get_script_path(self) -> str:

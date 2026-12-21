@@ -8,13 +8,17 @@ various fabric-related operations.
 import shutil
 from collections.abc import Iterable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from librelane.flows.flow import Flow
 from loguru import logger
 
 import fabulous.fabric_cad.gen_npnr_model as model_gen_npnr
 import fabulous.fabric_generator.parser.parse_csv as fileParser
-from fabulous.fabric_cad.gen_bitstream_spec import generateBitstreamSpec
+from fabulous.fabric_cad.gen_bitstream_spec import (
+    config_mem_csv_path,
+    generateBitstreamSpec,
+)
 from fabulous.fabric_cad.gen_design_top_wrapper import generateUserDesignTopWrapper
 from fabulous.fabric_cad.timing_model.FABulous_timing_model_interface import (
     FABulousTimingModelInterface,
@@ -36,6 +40,18 @@ from fabulous.fabric_definition.tile import Tile
 from fabulous.fabric_generator.code_generator import CodeGenerator
 from fabulous.fabric_generator.code_generator.code_generator_VHDL import (
     VHDLCodeGenerator,
+)
+from fabulous.fabric_generator.gds_generator.configmem_rounds import (
+    check_configmem_records,
+    compare_final_placement,
+    configmem_files_of_build,
+    new_run_tag,
+    placed_latches_of_run,
+    restored_on_failure,
+    resumes_run,
+    run_remap_rounds,
+    run_selection_with_record,
+    write_configmem_view,
 )
 from fabulous.fabric_generator.gds_generator.flows.fabric_macro_flow import (
     FABulousFabricMacroFlow,
@@ -692,26 +708,125 @@ class FABulous_API:
         logger.info(f"PDK root: {pdk_root}")
         logger.info(f"PDK: {pdk}")
         logger.info(f"Output folder: {out_folder.resolve()}")
-        flow = self.tile_flow_cls(
-            self.fabric.getTileByName(tile_dir.name),
-            io_pin_config,
-            OptMode(optimisation),
-            pdk=pdk,
-            pdk_root=pdk_root,
-            base_config_path=base_config_path,
-            override_config_path=config_override_path,
-            **custom_config_overrides or {},
-        )
-        result = start_flow(flow, frm=frm, run_tag=run_tag, last_run=last_run)
-        if final_view:
-            logger.info(f"Saving final view to {final_view}")
-            result.save_snapshot(final_view)
-        else:
-            logger.info(
-                f"Saving final views for FABulous to {out_folder / 'final_views'}"
+        tile = self.fabric.getTileByName(tile_dir.name)
+
+        def make_flow(extra_overrides: dict) -> Flow:
+            return self.tile_flow_cls(
+                tile,
+                io_pin_config,
+                OptMode(optimisation),
+                pdk=pdk,
+                pdk_root=pdk_root,
+                base_config_path=base_config_path,
+                override_config_path=config_override_path,
+                **{**(custom_config_overrides or {}), **extra_overrides},
             )
-            result.save_snapshot(out_folder / "final_views")
+
+        flow = make_flow({})
+        configmem_csv = config_mem_csv_path(tile)
+        configmem_hdl = configmem_csv.with_suffix(self.fileExtension)
+        remap = None
+        if flow.config["FABULOUS_CONFIGMEM_REMAP"]:
+            if resumes_run(frm, run_tag, last_run, Path(flow.design_dir) / "runs"):
+                logger.info(
+                    "Resuming a run: the ConfigMem remap rounds are skipped, the "
+                    f"frame-bit order in {configmem_csv} is used as is"
+                )
+            else:
+
+                def regenerate_configmem() -> None:
+                    self.setWriterOutputFile(configmem_hdl)
+                    self.genConfigMem(tile.name, configMem=configmem_csv)
+
+                # LibreLane's default tag: the probe runs need it before Flow.start
+                tag = run_tag or new_run_tag()
+                with restored_on_failure(configmem_csv, configmem_hdl):
+                    remap = run_remap_rounds(
+                        tile,
+                        flow.config,
+                        make_flow,
+                        regenerate_configmem,
+                        configmem_csv,
+                        tag,
+                    )
+                run_tag = tag
+                flow = make_flow({})
+        fork_tag = None
+        if configmem_files_of_build(configmem_csv, configmem_hdl):
+            run_tag, last_run, fork_tag = run_selection_with_record(
+                frm,
+                run_tag,
+                last_run,
+                Path(flow.design_dir) / "runs",
+                configmem_csv,
+                configmem_hdl,
+            )
+        result = start_flow(
+            flow, frm=frm, run_tag=run_tag, last_run=last_run, fork_tag=fork_tag
+        )
+        remap_report = None
+        if remap is not None:
+            remap_report, remap_placement = remap
+            remap_report["full_run"] = compare_final_placement(
+                remap_placement,
+                placed_latches_of_run(flow, configmem_csv),
+                configmem_csv,
+            )
+        final_views = final_view or out_folder / "final_views"
+        logger.info(f"Saving final views for FABulous to {final_views}")
+        result.save_snapshot(final_views)
+        if configmem_files_of_build(configmem_csv, configmem_hdl):
+            write_configmem_view(
+                Path(final_views), configmem_csv, configmem_hdl, remap_report
+            )
         logger.info("Macro flow completed.")
+
+    def tile_configmem_remap(
+        self,
+        tile: Tile | SuperTile,
+        pdk: str,
+        pdk_root: Path,
+        base_config_path: Path | None,
+    ) -> bool:
+        """Return whether a tile's build config switches the ConfigMem remap on.
+
+        Resolves the config as `gen_macro tile` does: `base_config_path`, then the
+        tile's own `gds_config.yaml`, with a generated pin order, from the design
+        dir of a no_opt build (`macro/no_opt`, created if missing), which the
+        config's `dir::` paths are relative to.
+
+        Parameters
+        ----------
+        tile : Tile | SuperTile
+            The tile.
+        pdk : str
+            PDK name.
+        pdk_root : Path
+            Path to PDK root directory.
+        base_config_path : Path | None
+            The shared tile config (`Tile/include/gds_config.yaml`).
+
+        Returns
+        -------
+        bool
+            The tile's FABULOUS_CONFIGMEM_REMAP.
+        """
+        tile_dir = tile.tileDir.parent
+        # the pin order is only needed to load the config: kept in a temporary dir
+        with TemporaryDirectory() as lookup:
+            pin_order = Path(lookup) / "io_pin_order.yaml"
+            self.gen_io_pin_order_config(tile, pin_order)
+            flow = self.tile_flow_cls(
+                tile,
+                pin_order,
+                OptMode.NO_OPT,
+                pdk=pdk,
+                pdk_root=pdk_root,
+                base_config_path=base_config_path,
+                override_config_path=tile_dir / "gds_config.yaml",
+                design_dir=tile_dir / "macro" / OptMode.NO_OPT.value,
+            )
+            return bool(flow.config["FABULOUS_CONFIGMEM_REMAP"])
 
     def fabric_stitching(
         self,
@@ -721,6 +836,7 @@ class FABulous_API:
         pdk: str,
         pdk_root: Path,
         *,
+        tile_base_config_path: Path | None = None,
         base_config_path: Path | None = None,
         config_override_path: Path | None = None,
         frm: str | None = None,
@@ -742,6 +858,10 @@ class FABulous_API:
             PDK name to use.
         pdk_root : Path
             Path to PDK root directory.
+        tile_base_config_path : Path | None
+            The shared tile config (`Tile/include/gds_config.yaml`), to find the
+            tiles built with FABULOUS_CONFIGMEM_REMAP whose macro has no ConfigMem
+            record.
         base_config_path : Path | None
             Path to base configuration YAML file.
         config_override_path : Path | None, optional
@@ -763,6 +883,26 @@ class FABulous_API:
         logger.info(f"PDK root: {pdk_root}")
         logger.info(f"PDK: {pdk}")
         logger.info(f"Output folder: {out_folder.resolve()}")
+        macros = {}
+        for name, final_views in tile_macro_paths.items():
+            configmem_csv = config_mem_csv_path(self.fabric.getTileByName(name))
+            if configmem_csv.exists():
+                macros[name] = (
+                    final_views,
+                    configmem_csv,
+                    configmem_csv.with_suffix(self.fileExtension),
+                )
+        unrecorded = check_configmem_records(
+            macros,
+            lambda name: self.tile_configmem_remap(
+                self.fabric.getTileByName(name), pdk, pdk_root, tile_base_config_path
+            ),
+        )
+        if unrecorded:
+            logger.warning(
+                "Tile macros without a ConfigMem record, not checked against the "
+                f"tile's frame-bit order: {', '.join(unrecorded)}"
+            )
 
         flow = self.fabric_flow_cls(
             fabric=self.fabric,

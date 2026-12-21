@@ -5,13 +5,21 @@ definitions. The specification defines how configuration bits map to physical fr
 locations and is used during bitstream generation.
 """
 
+import csv
+import hashlib
+import os
+import pickle
 import string
 from importlib.metadata import version
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from fabulous.custom_exception import SpecMissMatch
 from fabulous.fabric_definition.fabric import Fabric
+from fabulous.fabric_definition.supertile import SuperTile
+from fabulous.fabric_definition.tile import Tile
 from fabulous.fabric_generator.parser.parse_configmem import parseConfigMem
 from fabulous.fabulous_settings import get_context
 
@@ -21,6 +29,38 @@ if TYPE_CHECKING:
 
 # Row selects 1..30; 0 is never addressed and 31 (all ones) means "no row".
 MAX_FRAME_ROWS = 30
+
+# spec key: sha256 of each tile ConfigMem csv the spec was built from, by project path
+CONFIGMEM_HASH_KEY = "ConfigMemSha256"
+SPEC_NAME = "bitStreamSpec"
+
+
+def config_mem_csv_path(tile: Tile | SuperTile) -> Path:
+    """Return the `<tile>_ConfigMem.csv` the bitstream specification reads for `tile`.
+
+    Parameters
+    ----------
+    tile : Tile | SuperTile
+        The tile, or a supertile hardened as one macro.
+
+    Returns
+    -------
+    Path
+        The csv path, which need not exist.
+    """
+    if "fabric.csv" not in str(tile.tileDir):
+        return tile.tileDir.parent / f"{tile.name}_ConfigMem.csv"
+    # Backward compat: in the old fabric.csv-embedded layout the
+    # tile's real location comes from its switch-matrix file path.
+    # a supertile may have no switch matrix of its own
+    if tile.switch_matrix is not None and tile.switch_matrix.matrix_file.is_file():
+        return tile.switch_matrix.matrix_file.parent / f"{tile.name}_ConfigMem.csv"
+    path = get_context().proj_dir / "Tile" / tile.name / f"{tile.name}_ConfigMem.csv"
+    logger.warning(
+        f"MatrixDir for {tile.name} is not a valid file or directory. "
+        f"Assuming default path: {path}"
+    )
+    return path
 
 
 def border_rows_have_config_bits(fabric: Fabric) -> bool:
@@ -103,6 +143,7 @@ def generateBitstreamSpec(fabric: Fabric) -> dict[str, dict]:
         The bits stream specification of the fabric.
     """
     specData = {
+        CONFIGMEM_HASH_KEY: {},
         "TileMap": {},
         "TileSpecs": {},
         "TileSpecs_No_Mask": {},
@@ -146,30 +187,13 @@ def generateBitstreamSpec(fabric: Fabric) -> dict[str, dict]:
         for x, tile in enumerate(row):
             if tile is None:
                 continue
-            if "fabric.csv" in str(tile.tileDir):
-                # Backward compat: in the old fabric.csv-embedded layout the
-                # tile's real location comes from its switch-matrix file path.
-                matrix_file = tile.switch_matrix.matrix_file
-                if matrix_file.is_file():
-                    configMemPath = matrix_file.parent / f"{tile.name}_ConfigMem.csv"
-                else:
-                    configMemPath = (
-                        get_context().proj_dir
-                        / "Tile"
-                        / tile.name
-                        / f"{tile.name}_ConfigMem.csv"
-                    )
-                    logger.warning(
-                        f"MatrixDir for {tile.name} is not a valid file or directory. "
-                        f"Assuming default path: {configMemPath}"
-                    )
-            else:
-                configMemPath = tile.tileDir.parent.joinpath(
-                    f"{tile.name}_ConfigMem.csv"
-                )
+            configMemPath = config_mem_csv_path(tile)
             logger.info(f"ConfigMemPath: {configMemPath}")
 
             if configMemPath.exists() and configMemPath.is_file():
+                specData[CONFIGMEM_HASH_KEY][_project_path(configMemPath)] = _sha256(
+                    configMemPath
+                )
                 configMemList = parseConfigMem(
                     configMemPath,
                     logical_frames,
@@ -348,3 +372,75 @@ def generateBitstreamSpec(fabric: Fabric) -> dict[str, dict]:
             st_bel_count[bel_coord] = bel_offset + len(super_tile.bels)
 
     return specData
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _project_path(path: Path) -> str:
+    """Return `path` relative to the project, so the spec holds no absolute paths."""
+    # no symlink resolution: a tile dir may link outside the project
+    return Path(
+        os.path.relpath(path.absolute(), Path(get_context().proj_dir).absolute())
+    ).as_posix()
+
+
+def write_bitstream_spec(spec: dict, meta_dir: Path) -> None:
+    """Write the spec as `bitStreamSpec.bin` (read by bit_gen) and `bitStreamSpec.csv`.
+
+    Parameters
+    ----------
+    spec : dict
+        The specification from `generateBitstreamSpec`.
+    meta_dir : Path
+        The project's `.FABulous` directory.
+    """
+    bin_path = meta_dir / f"{SPEC_NAME}.bin"
+    logger.info(f"output file: {bin_path}")
+    with bin_path.open("wb") as out_file:
+        pickle.dump(spec, out_file)
+
+    csv_path = meta_dir / f"{SPEC_NAME}.csv"
+    logger.info(f"output file: {csv_path}")
+    with csv_path.open("w", encoding="utf-8", newline="\n") as f:
+        w = csv.writer(f)
+        for key1 in spec["TileSpecs"]:
+            w.writerow([key1])
+            for key2, val in spec["TileSpecs"][key1].items():
+                w.writerow([key2, val])
+
+
+def check_configmem_hashes(spec: dict, proj_dir: Path) -> None:
+    """Check that the tile ConfigMem csvs are still the ones the spec was built from.
+
+    Parameters
+    ----------
+    spec : dict
+        The loaded bitstream specification.
+    proj_dir : Path
+        The project directory its csv paths are relative to.
+
+    Raises
+    ------
+    SpecMissMatch
+        If a csv changed or is gone since the spec was generated.
+    """
+    recorded = spec.get(CONFIGMEM_HASH_KEY)
+    if recorded is None:
+        logger.warning(
+            "The bitstream spec records no ConfigMem csv hashes (generated by an older "
+            "FABulous): run gen_bitStream_spec to check it against the csvs"
+        )
+        return
+    for rel_path, sha in recorded.items():
+        path = proj_dir / rel_path
+        if not path.is_file():
+            raise SpecMissMatch(
+                f"{path}, which the bitstream spec was built from, is gone"
+            )
+        if _sha256(path) != sha:
+            raise SpecMissMatch(
+                f"{path} changed after the bitstream spec was generated: run "
+                "gen_bitStream_spec (gen_macro stitch does it) before the bitstream"
+            )
